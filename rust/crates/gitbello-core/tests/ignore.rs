@@ -239,6 +239,26 @@ fn rules_preview_add_and_undo() {
         "newest"
     );
 
+    // An undo that fails stays, and works once asked again.
+    let discard = rt.discard_files(&key, vec![PathBuf::from("src/main.c")]);
+    succeed(&mut rt, &key, discard);
+    let folder = repo.path().join("src/main.c");
+    fs::remove_file(&folder).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let job = rt.undo_discard(&key);
+    finish(&mut rt, &key, job).expect("a folder is in the way");
+    assert_eq!(newest(&rt), Some(UndoKind::Discard), "failed undo");
+    assert!(rt.repo(&key).unwrap().undo_live(discard.unwrap()));
+    fs::remove_dir(&folder).unwrap();
+    let job = rt.undo_discard(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(newest(&rt), None, "asked again");
+    assert_eq!(
+        fs::read_to_string(&folder).unwrap(),
+        "int main; // edited\n",
+        "asked again"
+    );
+
     // Each undo entry stays tied to the job that pushed it.
     let live = |rt: &Runtime, job: Option<u64>| {
         rt.repo(&key)

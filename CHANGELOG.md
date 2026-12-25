@@ -300,6 +300,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   previous worktree instead.
 - Undoing a conflict choice waits when another program holds the file or git's index for a
   moment; an undo that still fails leaves the file resolved and can be asked for again.
+- An undo of a discard, an applied patch, an ignore rule or a replace that fails or is stopped
+  stays on Edit → Undo and can be asked for again. Before, a failed one could be lost for good.
 - Saving a file, undoing a save and **Replace all** wait up to two seconds when another program
   holds a file for a moment (Windows), instead of failing.
 - A worktree's change count no longer goes back to an older one when two refreshes overlap.

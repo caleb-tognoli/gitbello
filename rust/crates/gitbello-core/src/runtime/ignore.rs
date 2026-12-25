@@ -45,6 +45,9 @@ pub(super) struct IgnoreState {
     pub(super) preview_job: Option<JobId>,
     /// Rules written, newest last, for undo.
     pub(super) undo: Vec<IgnoreUndo>,
+    /// Undos running: the job, the edit's job and the entry, put back when
+    /// the undo fails.
+    undoing: Vec<(JobId, Option<JobId>, IgnoreUndo)>,
     /// Paths to include in the commit when the next status arrives.
     pub(super) picks: Vec<PathBuf>,
     pub(super) rules: Option<IgnoreRules>,
@@ -277,8 +280,9 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let undo = state.ignore.undo.pop()?;
-        state.undo_popped(UndoKind::IgnoreRule);
+        let pushed_by = state.undo_popped(UndoKind::IgnoreRule);
         let global = undo.everywhere;
+        let kept = undo.clone();
         let job = self.scheduler.submit(JobSpec::write(
             key,
             UNDO_IGNORE_JOB_LABEL,
@@ -288,6 +292,7 @@ impl Runtime {
                 Ok(JobOutput::Done)
             },
         ));
+        state.ignore.undoing.push((job, pushed_by, kept));
         self.note_ignore_job(key, job, global);
         Some(job)
     }
@@ -675,6 +680,17 @@ impl Runtime {
                 _ => {}
             }
             return false;
+        }
+        if label == UNDO_IGNORE_JOB_LABEL {
+            let undoing = &mut state.ignore.undoing;
+            let at = undoing.iter().position(|(id, ..)| *id == job);
+            if let (Some(failed), Some(at)) = (undo_failed(kind), at) {
+                let (_, pushed_by, undo) = undoing.remove(at);
+                if failed {
+                    state.ignore.undo.push(undo);
+                    state.undo_pushed(UndoKind::IgnoreRule, pushed_by.unwrap_or(job));
+                }
+            }
         }
         if let EventKind::Finished(Ok(JobOutput::Ignored(Some(undo)))) = kind {
             state.ignore.picks = undo.picks.clone();

@@ -204,13 +204,13 @@ impl Runtime {
 
     /// Keeps a finished replace's undo and summary, and an undo's summary.
     pub(super) fn apply_search_replace_event(state: &mut RepoState, job: JobId, kind: &EventKind) {
-        if let EventKind::Finished(result) = kind {
+        if let Some(failed) = undo_failed(kind) {
             let undoing = &mut state.search_replace.undoing;
             if let Some(at) = undoing.iter().position(|(id, ..)| *id == job) {
                 let (_, replaced_by, files) = undoing.remove(at);
                 // One that failed halfway (its host dropped) runs again:
                 // files already put back need nothing.
-                if let (Err(_), Some(replaced_by)) = (result, replaced_by) {
+                if let (true, Some(replaced_by)) = (failed, replaced_by) {
                     state.search_replace.undo.push(files);
                     state.undo_pushed(UndoKind::SearchReplace, replaced_by);
                 }

@@ -1402,6 +1402,9 @@ pub struct RepoState {
     files_view: Option<Box<FilesView>>,
     /// Backups of recent discards (and applied patches), newest last.
     discards: Vec<DiscardBackup>,
+    /// Undos of a discard running: the job, the discard's job and its
+    /// backup, put back when the undo fails.
+    discard_undoing: Vec<(JobId, Option<JobId>, DiscardBackup)>,
     /// Apply patch's check.
     apply_patch: ApplyPatchState,
     /// The order the file-level undos above were pushed in (Edit → Undo).
@@ -1581,6 +1584,7 @@ impl RepoState {
             repo_search: None,
             files_view: None,
             discards: Vec::new(),
+            discard_undoing: Vec::new(),
             apply_patch: ApplyPatchState::default(),
             undo_order: UndoOrder::default(),
             endings_only: HashSet::new(),
@@ -1851,11 +1855,8 @@ impl RepoState {
     /// The undo of a block choice ended as `kind`: one that failed can be
     /// asked for again, unless the file changed since the choice.
     fn block_choice_undone(&mut self, job: JobId, kind: &EventKind) {
-        let failed = match kind {
-            EventKind::Started | EventKind::Progress(_) => return,
-            EventKind::Finished(Ok(_)) => false,
-            EventKind::Finished(Err(error)) => error.kind != GitErrorKind::Stale,
-            EventKind::Cancelled => true,
+        let Some(failed) = undo_failed(kind) else {
+            return;
         };
         let Some(at) = self.conflict_undoing.iter().position(|u| u.job == job) else {
             return;
@@ -1869,6 +1870,22 @@ impl RepoState {
         }
         self.conflict_undo.push(was.undo);
         self.undo_pushed(UndoKind::ConflictChoice, was.pushed_by.unwrap_or(job));
+    }
+
+    /// The undo of a discard ended as `kind`: one that failed can be asked
+    /// for again (files it already wrote back are written once more).
+    fn discard_undone(&mut self, job: JobId, kind: &EventKind) {
+        let Some(failed) = undo_failed(kind) else {
+            return;
+        };
+        let Some(at) = self.discard_undoing.iter().position(|(id, ..)| *id == job) else {
+            return;
+        };
+        let (_, pushed_by, backup) = self.discard_undoing.remove(at);
+        if failed {
+            self.discards.push(backup);
+            self.undo_pushed(UndoKind::Discard, pushed_by.unwrap_or(job));
+        }
     }
 
     fn is_unmerged(&self, path: &Path) -> bool {
@@ -4675,8 +4692,9 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let backup = state.discards.pop()?;
-        state.undo_popped(UndoKind::Discard);
-        Some(self.scheduler.submit(JobSpec::write(
+        let discarded_by = state.undo_popped(UndoKind::Discard);
+        let kept = backup.clone();
+        let job = self.scheduler.submit(JobSpec::write(
             key,
             UNDO_DISCARD_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
@@ -4692,7 +4710,9 @@ impl Runtime {
                 }
                 Ok(JobOutput::Done)
             },
-        )))
+        ));
+        state.discard_undoing.push((job, discarded_by, kept));
+        Some(job)
     }
 
     /// Commits the selection (or amends HEAD with it) with `message`, through
@@ -7028,6 +7048,9 @@ impl Runtime {
         if label == UNDO_RESOLVE_JOB_LABEL {
             state.block_choice_undone(job, &kind);
         }
+        if label == UNDO_DISCARD_JOB_LABEL {
+            state.discard_undone(job, &kind);
+        }
         if let EventKind::Finished(Ok(JobOutput::CommitUndone(message))) = &kind {
             out.push(RuntimeEvent::CommitUndone {
                 repo: repo.clone(),
@@ -8307,6 +8330,18 @@ fn after_status_conflicts(scheduler: &JobScheduler, state: &mut RepoState, gener
             .collect();
         Ok(JobOutput::ConflictScan { resolved, unmarked })
     }));
+}
+
+/// Whether the undo job that ended as `kind` failed in a way that another
+/// try may get past: not when what it takes back changed since. `None` while
+/// it runs.
+fn undo_failed(kind: &EventKind) -> Option<bool> {
+    match kind {
+        EventKind::Started | EventKind::Progress(_) => None,
+        EventKind::Finished(Ok(_)) => Some(false),
+        EventKind::Finished(Err(error)) => Some(error.kind != GitErrorKind::Stale),
+        EventKind::Cancelled => Some(true),
+    }
 }
 
 /// A tracked file with unstaged edits to its content.
