@@ -213,6 +213,9 @@ var _last_click_msec: int = 0
 var _last_click_at: Vector2 = Vector2.ZERO
 ## The caret shows after the keyboard moved it, not after the mouse.
 var _keyboard_caret: bool = false
+## The control that draws it, and where the rows being drawn put it.
+var _caret: DiffCaret = DiffCaret.new()
+var _caret_box: Rect2 = Rect2()
 ## `[row, how]` of the expander under the mouse, or [].
 var _hover: Array = []
 ## `[row, action]` of the block button under the mouse, or [].
@@ -275,6 +278,9 @@ func _init() -> void:
 
 func _ready() -> void:
 	super()
+	# First, so the scroll bars and the minimap stay above it.
+	add_child(_caret, false, Node.INTERNAL_MODE_FRONT)
+	move_child(_caret, 0)
 	add_child(_h_scroll, false, Node.INTERNAL_MODE_FRONT)
 	_h_scroll.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_h_scroll.value_changed.connect(func(_v: float) -> void: queue_redraw())
@@ -295,6 +301,9 @@ func _notification(what: int) -> void:
 		_update_theme()
 		queue_redraw()
 	elif what == NOTIFICATION_FOCUS_ENTER or what == NOTIFICATION_FOCUS_EXIT:
+		if what == NOTIFICATION_FOCUS_EXIT:
+			# A view that hides loses the focus and does not draw again.
+			_caret.clear()
 		queue_redraw()
 	elif what == NOTIFICATION_DRAW:
 		# Scrolling, selecting and reloading all redraw the rows.
@@ -303,6 +312,12 @@ func _notification(what: int) -> void:
 		if not _hover.is_empty():
 			tooltip_text = tr(EXPANDER_TIPS.get(String(_hover[1]), ""))
 		queue_redraw()
+
+
+func _draw() -> void:
+	_caret_box = Rect2()
+	super()
+	_caret.show_at(_caret_box, _colors[&"caret_color"])
 
 
 ## Shows a diff of `line_count` lines (`split_count` side-by-side rows);
@@ -887,6 +902,11 @@ func caret_shown() -> bool:
 	return _keyboard_caret and has_focus() and _sel_to.x >= 0
 
 
+## Whether the caret blinks now (a timer runs only then).
+func caret_blinks() -> bool:
+	return _caret.is_blinking()
+
+
 ## The word (letters, digits and `_`, as Find's Whole word) the drawn caret
 ## is in or just after, with nothing selected; "" otherwise.
 func word_at_caret() -> String:
@@ -1087,6 +1107,7 @@ func set_text_selection(from: Vector2i, to: Vector2i, scroll: bool, side: int = 
 	cursor = to.x
 	_anchor = to.x
 	_keyboard_caret = true
+	_caret.restart()
 	if scroll:
 		scroll_to_row(to.x)
 		_scroll_to_column(_sel_to.y)
@@ -1102,6 +1123,7 @@ func place_caret(column: int) -> void:
 	if collapsed:
 		_sel_from = _sel_to
 	_keyboard_caret = true
+	_caret.restart()
 	queue_redraw()
 
 
@@ -1814,7 +1836,7 @@ func _draw_block_header(data: Dictionary, row: int, rect: Rect2) -> void:
 	draw_string(_ui_font, Vector2(x, baseline), title, HORIZONTAL_ALIGNMENT_LEFT,
 			maxf(0.0, limit - x), _ui_font_size, _colors[&"block_header_color"])
 	if caret_shown() and row == _sel_to.x:
-		draw_rect(Rect2(rect.position + Vector2(0.0, 1.0), Vector2(2.0, rect.size.y - 2.0)), _colors[&"caret_color"])
+		_caret_box = Rect2(rect.position + Vector2(0.0, 1.0), Vector2(2.0, rect.size.y - 2.0))
 	var color: Color = _colors[&"block_button_color"]
 	for entry: Array in buttons:
 		var action: String = entry[0]
@@ -1936,7 +1958,7 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	if caret_shown() and row == _sel_to.x and side == _sel_side:
 		var caret: float = column_x.call(_sel_to.y)
 		if caret >= left and caret < right:
-			draw_rect(Rect2(caret, rect.position.y + 2.0, 1.0, rect.size.y - 4.0), _colors[&"caret_color"])
+			_caret_box = Rect2(caret, rect.position.y + 2.0, 1.0, rect.size.y - 4.0)
 
 
 ## `[start, end, index]` runs covering `length` characters: syntax tokens by
@@ -2026,6 +2048,7 @@ func _gui_input(event: InputEvent) -> void:
 		var from: Vector2i = _sel_from if _sel_from.x >= 0 else caret
 		var to: Vector2i = _step(caret, key.keycode == KEY_RIGHT, key.is_command_or_control_pressed())
 		_keyboard_caret = true
+		_caret.restart()
 		_select_span(from, to)
 		scroll_to_row(to.x)
 		accept_event()
@@ -2315,6 +2338,7 @@ func _select_for_menu(row: int) -> void:
 ## the line where it started).
 func _move_cursor(row: int, extend: bool) -> void:
 	_keyboard_caret = true
+	_caret.restart()
 	if extend and _anchor >= 0:
 		_select_lines(_anchor, row)
 	else:

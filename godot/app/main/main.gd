@@ -151,6 +151,7 @@ func _ready() -> void:
 	ThemeManager.install_rounded_corners(get_tree())
 	TooltipCard.install(get_tree())
 	AutoScroll.install(get_tree())
+	CaretBlink.install(get_tree())
 	DiffView.jump_runner = func(jump: Callable) -> void:
 		if current_view() != null:
 			current_view().steps.run(jump)

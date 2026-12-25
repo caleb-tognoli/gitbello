@@ -77,6 +77,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - With commit groups, a line joins the group whose view you typed it in, even when you save
   the file from another view; lines typed in Search join a group only right beside its lines.
 
+- **Carets blink**, in files and in every text field.
 
 ### Undo keeps newer edits
 - Undoing a discard no longer writes over what you changed in the file since: the old lines

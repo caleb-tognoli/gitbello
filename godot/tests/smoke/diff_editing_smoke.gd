@@ -3,7 +3,8 @@ extends SmokeTest
 ## lines, and the keys type, break and join lines (keeping the indent),
 ## delete words, indent and outdent, move, duplicate and delete lines, copy
 ## and paste whole lines, undo and redo, walk into a gap (which opens), jump
-## to the next change and save; Escape gives the diff its own keys back (Enter picks lines); side
+## to the next change and save; the caret blinks without the rows being drawn
+## again; Escape gives the diff its own keys back (Enter picks lines); side
 ## by side, the right side is edited and the left is not.
 ## Uses fixture `repo-19`; GDScript only writes edit.txt, the app runs git.
 ## Skipped without `--fixtures`.
@@ -61,6 +62,15 @@ func run() -> void:
 	expect(_diff.is_editing(), "a click on the file's line edits it")
 	expect_eq(editor.caret(), Vector2i(4, 4), "the caret is where the click was")
 	expect(_diff.caret_shown(), "the caret is drawn")
+	expect(await wait_until(_diff.caret_blinks, 2000), "and blinks")
+	var drawn: Array[int] = [0]
+	var count_draw: Callable = func() -> void: drawn[0] += 1
+	_diff.draw.connect(count_draw)
+	_diff._caret._blink()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	expect_eq(drawn[0], 0, "a blink draws no row again")
+	_diff.draw.disconnect(count_draw)
 	type_text("my ")
 	expect(await _shows(4, "    my line five"), "typing goes in at the caret: %s" % _line(4))
 	expect(_diff.is_editing(), "still editing after the rows reload")
