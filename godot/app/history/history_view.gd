@@ -177,11 +177,7 @@ func _ready() -> void:
 			session.load_history_paths())
 	_search.text_box().focus_exited.connect(func() -> void:
 		# A click on a row lands before the focus leaves.
-		(func() -> void:
-			_completion.hide()
-			if not _search.text_box().has_focus():
-				_set_path_entry(false)
-			_update_header()).call_deferred())
+		_on_search_left.call_deferred())
 	_search.changed.connect(_on_field_changed)
 	_search.submitted.connect(func(backwards: bool) -> void: step_match(not backwards))
 	_search.done.connect(func() -> void: _commit_list.grab_focus())
@@ -335,6 +331,14 @@ func focus_path_entry() -> void:
 ## Whether the field waits for a path (History of…).
 func path_entry() -> bool:
 	return _path_entry
+
+
+## The field lost the focus, and a click that took it has landed.
+func _on_search_left() -> void:
+	_completion.hide()
+	if not _search.text_box().has_focus():
+		_set_path_entry(false)
+	_update_header()
 
 
 func _set_path_entry(on: bool) -> void:

@@ -115,7 +115,11 @@ func _on_area_resized() -> void:
 		return
 	_keep = span
 	# After the diff has its new size, which limits how far it scrolls.
-	(func() -> void: _scroll_kept.call_deferred()).call_deferred()
+	_queue_scroll_kept.call_deferred()
+
+
+func _queue_scroll_kept() -> void:
+	_scroll_kept.call_deferred()
 
 
 func _scroll_kept() -> void:

@@ -283,7 +283,7 @@ func _build_field() -> void:
 			session.load_history_paths())
 	_field.text_box().focus_exited.connect(func() -> void:
 		# A click on a row lands before the focus leaves.
-		(func() -> void: _completion.hide()).call_deferred())
+		_hide_completion.call_deferred())
 	_options = _field.add_options()
 	_options.add_section("Search", &"search.clear_options", &"Search")
 	var chips: Array[Dictionary] = []
@@ -693,6 +693,10 @@ func _on_field_key(key: InputEventKey) -> bool:
 				_on_filters_changed()
 				return true
 	return false
+
+
+func _hide_completion() -> void:
+	_completion.hide()
 
 
 ## Turns the typed `path:` and `-path:` words into chips, keeping the rest

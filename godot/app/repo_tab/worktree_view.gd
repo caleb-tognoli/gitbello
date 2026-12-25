@@ -342,7 +342,7 @@ func _ready() -> void:
 		if _menu.get_parent() != self:
 			_menu.reparent(self)
 		# After the entry's `id_pressed`, which closes the host.
-		(func() -> void: _menu_host = null).call_deferred())
+		set_deferred(&"_menu_host", null))
 	add_child(_sync_menu)
 	_sync_menu.origin = _sync_button
 	_sync_menu.tooltip_for = _sync_explanation
@@ -2069,13 +2069,22 @@ func _connect_drag(drag: HistoryDrag) -> void:
 		if session == null or not session.operation().is_empty():
 			return tr("Finish the operation in progress first")
 		return tr("Wait for the running operation") if feedback != null and feedback.is_busy(session) else ""
-	drag.arrange_dropped.connect(func(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
-		_ops.arrange_commits(commits, place, target), CONNECT_DEFERRED)
-	drag.pick_dropped.connect(func(commits: Array[Dictionary], onto: Dictionary) -> void:
-		_run_on(onto, func(there: RepoOps) -> void: there.pick_commits(commits)), CONNECT_DEFERRED)
-	drag.merge_dropped.connect(func(source: Dictionary, onto: Dictionary) -> void:
-		_run_on(onto, func(there: RepoOps) -> void:
-			there.merge_into_current(String(source["name"]), String(source["short"]))), CONNECT_DEFERRED)
+	drag.arrange_dropped.connect(_on_arrange_dropped, CONNECT_DEFERRED)
+	drag.pick_dropped.connect(_on_pick_dropped, CONNECT_DEFERRED)
+	drag.merge_dropped.connect(_on_merge_dropped, CONNECT_DEFERRED)
+
+
+func _on_arrange_dropped(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
+	_ops.arrange_commits(commits, place, target)
+
+
+func _on_pick_dropped(commits: Array[Dictionary], onto: Dictionary) -> void:
+	_run_on(onto, func(there: RepoOps) -> void: there.pick_commits(commits))
+
+
+func _on_merge_dropped(source: Dictionary, onto: Dictionary) -> void:
+	_run_on(onto, func(there: RepoOps) -> void:
+		there.merge_into_current(String(source["name"]), String(source["short"])))
 
 
 ## Runs `run(ops)` with `onto` (`HistoryDrag.Drop.onto`) checked out: here,

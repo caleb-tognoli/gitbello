@@ -67,8 +67,12 @@ func open_folder(folder: String, label: Control, rect: Rect2) -> void:
 		_popover.menu_requested.connect(func(path: String, at: Vector2) -> void:
 			# Unsaved typing may keep the diff where it is: then no menu.
 			if _reveal(path):
-				open_file_menu.call_deferred(at))
+				_open_file_menu.call_deferred(at))
 	_popover.open_below(label, rect, _files(), folder)
+
+
+func _open_file_menu(at: Vector2) -> void:
+	open_file_menu.call(at)
 
 
 ## The popover, or null before it first opened (for tests and screenshots).

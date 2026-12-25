@@ -353,6 +353,8 @@ func _exit_tree() -> void:
 		OpenWith.target = Callable()
 		OpenWith.launcher = Callable()
 		OpenWith.host_opener = Callable()
+	if DiffView.jump_runner.get_object() == self:
+		DiffView.jump_runner = Callable()
 	if ActionRegistry.Action.gate.get_object() == self:
 		ActionRegistry.set_gate(Callable())
 

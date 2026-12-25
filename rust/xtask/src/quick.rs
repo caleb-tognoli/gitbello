@@ -1729,6 +1729,73 @@ fn lonely() {}
         );
     }
 
+    /// Godot 4.7 keeps a bare pointer to a lambda's `self` and reads it when
+    /// the queued call runs: with the object freed meanwhile (a view closed,
+    /// the app quitting) that is a crash, now and then. A method's queued
+    /// call is dropped instead.
+    #[test]
+    fn deferred_calls_take_methods_not_lambdas() {
+        let godot = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../godot");
+        let mut found = Vec::new();
+        let mut dirs = vec![godot.join("app"), godot.join("ui"), godot.join("tests")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "gd") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for line in deferred_lambdas(&text) {
+                        found.push(format!("{}:{line}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "defer a method instead in {found:#?}");
+    }
+
+    /// The lines where a script defers a lambda: `(func …).call_deferred(`,
+    /// or a `connect(func …)` with `CONNECT_DEFERRED`.
+    fn deferred_lambdas(script: &str) -> Vec<usize> {
+        let code: String = script.lines().map(|l| script_code(l) + "\n").collect();
+        let mut open: Vec<usize> = Vec::new();
+        let mut lines = Vec::new();
+        for (at, byte) in code.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => open.push(at),
+                b')' | b']' | b'}' => {
+                    let Some(start) = open.pop() else { continue };
+                    let inside = &code[start + 1..at];
+                    if !inside.trim_start().starts_with("func") {
+                        continue;
+                    }
+                    let connects = code[..start].ends_with(".connect");
+                    let flags = inside.rsplit(',').next().unwrap_or_default();
+                    if code[at + 1..].trim_start().starts_with(".call_deferred")
+                        || (connects && flags.contains("CONNECT_DEFERRED") && !flags.contains(')'))
+                    {
+                        lines.push(code[..start].matches('\n').count() + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn deferred_lambdas_are_found() {
+        let bad = "a.b.connect(func() -> void:\n\t# note)\n\t(func() -> void:\n\t\tx(\")\")).call_deferred())\n";
+        assert_eq!(deferred_lambdas(bad), [3]);
+        let bad = "a.connect(func(n: int) -> void:\n\tf(n), CONNECT_DEFERRED)\n";
+        assert_eq!(deferred_lambdas(bad), [1]);
+        let bad = "a.connect(func() -> void: f(), CONNECT_DEFERRED | CONNECT_ONE_SHOT)\n";
+        assert_eq!(deferred_lambdas(bad), [1]);
+        let good = "a.connect(func() -> void: f.call_deferred(1))\na.connect(f, CONNECT_DEFERRED)\n\
+                    a.connect(func() -> void: b.connect(f, CONNECT_DEFERRED))\n# (func(): f()).call_deferred()\n";
+        assert!(deferred_lambdas(good).is_empty());
+    }
+
     #[test]
     fn godot_files_with_fixed_picks() {
         let p = project();

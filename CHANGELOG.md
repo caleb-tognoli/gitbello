@@ -339,6 +339,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Saving a file, undoing a save and **Replace all** wait up to two seconds when another program
   holds a file for a moment (Windows), instead of failing.
 - A worktree's change count no longer goes back to an older one when two refreshes overlap.
+- gitbello no longer crashes now and then while closing with the cursor in the search field of
+  History or Search.
 
 ## 1.4.0
 
