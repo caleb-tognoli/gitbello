@@ -39,6 +39,7 @@ pub mod jumps;
 pub mod launch;
 pub mod library;
 pub mod line_log;
+pub mod line_merge;
 pub mod merge;
 pub mod message_links;
 pub mod metered;

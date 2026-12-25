@@ -66,7 +66,8 @@ A write job (`apply patch`), refreshing everything after:
   ("Undo apply patch", `changes.undo_discard`, which the command palette and the Changes
   list's menu name so too while it would take back a patch): the files go back as they were (new ones
   deleted), then the backed-up index entries (one `update-index --index-info` run, then a
-  stat refresh, so the files match their entries again). A 3-way apply shows Changes at
+  stat refresh, so the files match their entries again). A file edited since keeps those edits,
+  or is left with its index entries when they touch the same lines (UX.md, Undo keeps newer edits). A 3-way apply shows Changes at
   the first conflicted file.
 - **As commits:** `git am --3way` with the messages and authors from the mails. Several
   commits that land cleanly are one run: the undo strip reads "Applied 3 patches" and

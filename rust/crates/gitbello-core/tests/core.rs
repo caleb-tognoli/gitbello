@@ -29,6 +29,7 @@ mod content_merge;
 mod diff_algorithm;
 mod diff_layout;
 mod diff_retry;
+mod discard_undo;
 mod draft_diff;
 mod drafts;
 mod drafts_many;

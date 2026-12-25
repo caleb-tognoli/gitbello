@@ -140,6 +140,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/runtime/files_page.rs", &["file_tree"]),
     ("src/files_view/", &["files_view", "files_editing"]),
     ("src/fuzzy.rs", &[]),
+    ("src/line_merge.rs", &["discard_undo"]),
     ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),
     ("src/git/error.rs", &["git_runner", "jobs"]),

@@ -429,10 +429,11 @@ impl Runtime {
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
                 ctx.about(Object::files(&restore));
+                let backend = ctx.backend();
                 let backups =
-                    ctx.backend()
-                        .restore_from(&toplevel, &oid, &restore, ctx.cancel_token())?;
-                Ok(JobOutput::Discarded(backups))
+                    backend.restore_from(&toplevel, &oid, &restore, ctx.cancel_token())?;
+                let backup = DiscardBackup::after(backend, &toplevel, backups);
+                Ok(JobOutput::Discarded(Box::new(backup)))
             },
         )))
     }

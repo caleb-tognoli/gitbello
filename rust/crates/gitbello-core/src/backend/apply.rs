@@ -203,7 +203,14 @@ impl CliBackend {
         // changed to `git apply --index` (and `--3way`) until refreshed.
         self.runner
             .write(toplevel)
-            .args(["update-index", "-q", "--ignore-submodules", "--refresh"])
+            // `--unmerged`: a conflicted file elsewhere is no error.
+            .args([
+                "update-index",
+                "-q",
+                "--unmerged",
+                "--ignore-submodules",
+                "--refresh",
+            ])
             .cancel_token(cancel)
             .run()
             .map(drop)

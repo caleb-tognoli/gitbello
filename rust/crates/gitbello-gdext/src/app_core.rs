@@ -414,6 +414,25 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 );
             }
         }
+        RuntimeEvent::DiscardLeft {
+            repo,
+            job,
+            written,
+            files,
+        } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let files: PackedStringArray = files.iter().map(|f| path_str(f)).collect();
+                let written = i64::try_from(written).unwrap_or(i64::MAX);
+                session.emit_signal(
+                    "discard_left",
+                    &[
+                        job_id(Some(job)).to_variant(),
+                        written.to_variant(),
+                        files.to_variant(),
+                    ],
+                );
+            }
+        }
         RuntimeEvent::UnsavedInTheWay { repo, files } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let files = convert::in_the_way(&files);

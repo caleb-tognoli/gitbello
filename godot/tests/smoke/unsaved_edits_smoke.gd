@@ -100,6 +100,24 @@ func run() -> void:
 	_view.undo_discard()
 	expect(await wait_until(func() -> bool:
 		return read_file(file) == "local editXY\n" and _unsaved.is_unsaved("app.txt"), 10_000), "Undo brings both back")
+	# A line edited since stays; Restore anyway writes the old one, and the
+	# typing comes with it.
+	expect(await wait_until(func() -> bool:
+		var at: int = _session.change_index("app.txt")
+		return at >= 0 and not bool(_session.change_rows(at, 1)[0].get("unsaved_only", true))), "git lists app.txt again")
+	_session.discard_paths(PackedStringArray(["app.txt"]))
+	expect(await wait_until(func() -> bool:
+		return read_file(file) == "v2\n" and not _unsaved.has_any() and _session.can_undo_discard(), 10_000), "discarded again")
+	write_file(file, "mine\n")
+	_view.undo_discard()
+	var toasts: Toasts = main.toasts()
+	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Not undone in 1 file"), 10_000),
+			"a toast names the file left: %s" % [toasts.toast_texts()])
+	expect_eq(read_file(file), "mine\n", "the later edit stays")
+	expect(toasts.press_fix("Restore anyway"), "it offers Restore anyway")
+	expect(await wait_until(func() -> bool:
+		return read_file(file) == "local editXY\n" and _unsaved.is_unsaved("app.txt"), 10_000), "which brings both back")
+	expect(_session.can_undo_discard(), "and can be undone")
 
 	# Another file, a Folded files group and another view ask nothing.
 	expect(await wait_until(func() -> bool: return _session.change_index("app.txt") >= 0), "app.txt is listed again")

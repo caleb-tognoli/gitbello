@@ -7,7 +7,7 @@ use super::held::DraftFile;
 use super::*;
 
 /// The texts of a discard's files.
-type Texts = Vec<(PathBuf, DraftFile)>;
+pub(in crate::runtime) type Texts = Vec<(PathBuf, DraftFile)>;
 
 /// What is known of the discards of one worktree besides their backups.
 #[derive(Debug, Default)]
@@ -46,7 +46,7 @@ impl RepoState {
         let texts = kept
             .filter(|(job, _)| Some(*job) == made_by)
             .flat_map(|(_, texts)| texts.iter().map(|(path, _)| path));
-        let files = backup.files.iter().map(|(path, _)| path);
+        let files = backup.files.iter().map(|f| &f.path);
         files.chain(texts).cloned().collect()
     }
 
@@ -72,7 +72,13 @@ impl Runtime {
     /// What a finished discard, or its undo, does with the unsaved edits of
     /// its files. One that failed leaves them, and can be undone (or its
     /// undo run) again.
-    pub(in crate::runtime) fn discard_landed(&mut self, key: &Path, job: JobId, kind: &EventKind) {
+    pub(in crate::runtime) fn discard_landed(
+        &mut self,
+        key: &Path,
+        job: JobId,
+        kind: &EventKind,
+        out: &mut Vec<RuntimeEvent>,
+    ) {
         let done = match kind {
             EventKind::Finished(result) => result.is_ok(),
             EventKind::Cancelled => false,
@@ -82,15 +88,35 @@ impl Runtime {
             return;
         };
         if let Some((_, made_by, backup)) = take(&mut state.asides.undoing, |(j, ..)| *j == job) {
-            match made_by {
-                _ if !done => state.keep_discard(made_by.unwrap_or(job), backup),
-                Some(made_by) => {
-                    if let Some((_, texts)) = take(&mut state.asides.kept, |(j, _)| *j == made_by) {
-                        self.put_texts(key, texts);
-                    }
-                }
-                None => {}
+            if !done {
+                state.keep_discard(made_by.unwrap_or(job), backup);
+                return;
             }
+            let texts = take(&mut state.asides.kept, |(j, _)| Some(*j) == made_by);
+            let mut texts = texts.map(|(_, texts)| texts).unwrap_or_default();
+            if let EventKind::Finished(Ok(JobOutput::DiscardUndone(undone))) = kind {
+                let left = &undone.left;
+                if !left.files.is_empty() {
+                    // The typing on a file left alone waits for its old bytes.
+                    let files: Vec<PathBuf> = left.files.iter().map(|f| f.path.clone()).collect();
+                    let (waiting, back): (Texts, Texts) = texts
+                        .into_iter()
+                        .partition(|(path, _)| files.contains(path));
+                    texts = back;
+                    state.keep_left(job, left.clone(), waiting);
+                    out.push(RuntimeEvent::DiscardLeft {
+                        repo: key.to_path_buf(),
+                        job,
+                        written: undone.written,
+                        files,
+                    });
+                }
+            }
+            self.put_texts(key, texts);
+            return;
+        }
+        if let Some(texts) = state.left_restored(job, done) {
+            self.put_texts(key, texts);
             return;
         }
         let Some((_, paths)) = take(&mut state.asides.discarding, |(j, _)| *j == job) else {

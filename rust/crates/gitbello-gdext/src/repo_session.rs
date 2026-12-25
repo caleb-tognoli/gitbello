@@ -204,6 +204,11 @@ impl RepoSession {
     /// that changed since.
     #[signal]
     fn files_left(undone: bool, written: i64, files: Array<VarDictionary>);
+    /// Undo job `job` took a discard back and wrote `written` files, but left
+    /// `files` alone: edits made since clash with their old lines
+    /// (`restore_left` writes them all the same).
+    #[signal]
+    fn discard_left(job: i64, written: i64, files: PackedStringArray);
     /// An operation was refused, nothing started: it would have written over
     /// these unsaved edits (`unsaved_in_reach`'s rows).
     #[signal]
@@ -5866,10 +5871,23 @@ impl RepoSession {
             .unwrap_or(false)
     }
 
-    /// Writes back the most recent discard. Label `undo discard`.
+    /// Writes back the most recent discard, keeping the lines edited since
+    /// (`discard_left` names the files where they clash). Label
+    /// `undo discard`.
     #[func]
     fn undo_discard(&self) -> i64 {
         job_id(runtime_cell::with(|rt| rt.undo_discard(&self.key)).flatten())
+    }
+
+    /// Writes the files undo job `job` left (`discard_left`) as they were
+    /// before the discard; undoing it brings the edits made since back. -1
+    /// once done. Label `restore discarded files`.
+    #[func]
+    fn restore_left(&self, job: i64) -> i64 {
+        let Ok(job) = u64::try_from(job) else {
+            return -1;
+        };
+        job_id(runtime_cell::with(|rt| rt.restore_left(&self.key, job)).flatten())
     }
 
     // --- Folded files (docs/FOLDED_FILES.md) -----------------------------

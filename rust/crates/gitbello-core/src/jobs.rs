@@ -290,8 +290,10 @@ pub enum JobOutput {
     CleanupUndone(Box<crate::runtime::CleanupUndo>),
     /// The linked worktrees whose work is finished.
     Finished(Vec<FinishedWorktree>),
-    /// A discard finished; these `(path, blob id)` backups can undo it.
-    Discarded(Vec<(PathBuf, String)>),
+    /// A discard finished; its backup can undo it.
+    Discarded(Box<crate::runtime::DiscardBackup>),
+    /// What undoing a discard put back and left.
+    DiscardUndone(Box<crate::runtime::DiscardUndone>),
     /// A patch was read and checked (`Runtime::load_patch_check`).
     PatchCheck(Box<crate::runtime::PatchCheckOutput>),
     /// A patch was applied to the working copy; its backup undoes it.

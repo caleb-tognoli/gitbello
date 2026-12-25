@@ -77,6 +77,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - With commit groups, a line joins the group whose view you typed it in, even when you save
   the file from another view; lines typed in Search join a group only right beside its lines.
 
+
+### Undo keeps newer edits
+- Undoing a discard no longer writes over what you changed in the file since: the old lines
+  come back beside the new ones. The same goes for undoing an applied patch, Restore version,
+  Restore line endings, Restore BOM and Compare's restore.
+- Where both changed the same lines the file is left alone and a toast names it, with
+  **Restore anyway**, which you can undo too.
+
 ### Open from the terminal
 - The **`gitbello`** command opens things in the window already open, or starts gitbello:
   `gitbello` in a repository's folder opens that repository, `gitbello src/main.rs:42` opens

@@ -43,6 +43,8 @@ var _dialog: FormDialog = null
 var _asked: Dictionary = {}
 ## Files whose typing was refused for lack of room, said once each.
 var _refused: Dictionary[String, bool] = {}
+## Restore anyway's running jobs: `[undo job, files]`.
+var _restoring: Dictionary[int, Array] = {}
 
 
 func _ready() -> void:
@@ -55,13 +57,18 @@ func _ready() -> void:
 func set_session(value: RepoSession) -> void:
 	if session != null and session.files_left.is_connected(_on_files_left):
 		session.files_left.disconnect(_on_files_left)
+		session.discard_left.disconnect(_on_discard_left)
+		session.job_finished.disconnect(_on_job_finished)
 		session.unsaved_in_the_way.disconnect(_on_refused)
 	session = value
 	_asked = {}
 	_refused.clear()
+	_restoring.clear()
 	if session != null:
 		session.add_to_group(GROUP)
 		session.files_left.connect(_on_files_left)
+		session.discard_left.connect(_on_discard_left)
+		session.job_finished.connect(_on_job_finished)
 		session.unsaved_in_the_way.connect(_on_refused)
 
 
@@ -442,6 +449,40 @@ func _on_files_left(undone: bool, written: int, files: Array[Dictionary]) -> voi
 	feedback.toasts.show_toast(tr("Save not undone") if written == 0 \
 			else tr("Undid the save, 1 file left") if files.size() == 1 \
 			else tr("Undid the save, %d files left") % files.size(), _joined(notes))
+
+
+## Undo `job` of a discard (a patch, a restored version) left files whose
+## later edits clash with their old lines. Restore anyway writes them; Edit →
+## Undo then brings the later edits back.
+func _on_discard_left(job: int, _written: int, files: PackedStringArray) -> void:
+	if files.is_empty() or feedback == null or feedback.toasts == null:
+		return
+	var notes: PackedStringArray = PackedStringArray()
+	for file: String in files:
+		notes.append("%s: %s" % [file.get_file(), tr("changed since")])
+	feedback.toasts.show_toast(tr("Not undone in 1 file") if files.size() == 1 \
+			else tr("Not undone in %d files") % files.size(), _joined(notes), "",
+			[{"label": "Restore anyway", "run": _restore_left.bind(session, job, files)}] as Array[Dictionary])
+
+
+## Writes the files undo `job` left, after the question about their unsaved
+## edits. Cancelled or failed, the toast comes back with its button.
+func _restore_left(of: RepoSession, job: int, files: PackedStringArray) -> void:
+	if of == null or of != session:
+		return
+	clear("files", files, func() -> void:
+		var restore: int = of.restore_left(job)
+		if restore >= 0:
+			_restoring[restore] = [job, files], _on_discard_left.bind(job, 0, files))
+
+
+func _on_job_finished(job: int, _label: String, ok: bool, _error: Dictionary) -> void:
+	if not _restoring.has(job):
+		return
+	var asked: Array = _restoring[job]
+	_restoring.erase(job)
+	if not ok:
+		_on_discard_left(int(asked[0]), 0, asked[1] as PackedStringArray)
 
 
 ## An operation was refused: something was typed in its files after it

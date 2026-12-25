@@ -71,6 +71,7 @@ const VERBS: Dictionary[String, String] = {
 	"resolve conflict": "Resolve",
 	"restack": "Restack",
 	"restore bom": "Restore",
+	"restore discarded files": "Restore",
 	"restore from revision": "Restore",
 	"restore line endings": "Restore",
 	"restore operation": "Restore",

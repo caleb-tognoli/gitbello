@@ -33,7 +33,7 @@ use crate::draft::{Caret, DiskChange, Draft, DraftBase, DraftError, EditKind, MA
 use crate::files;
 use crate::jobs::JobContext;
 
-pub(super) use aside::Asides;
+pub(super) use aside::{Asides, Texts};
 pub(super) use disk::check_drafts;
 pub use disk::{CheckedDraft, DRAFT_CHECK_JOB_LABEL};
 pub(super) use files_slot::sync_files_draft;

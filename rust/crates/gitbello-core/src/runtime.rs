@@ -84,6 +84,7 @@ mod cleanup;
 mod commit_groups;
 mod compare;
 mod definitions;
+mod discard_undo;
 mod draft;
 mod fast_forward;
 mod fetch_times;
@@ -135,7 +136,7 @@ use absorb::AbsorbState;
 pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use apply_patch::ApplyPatchState;
-pub use apply_patch::{is_patch_file, DiscardBackup, PatchCheckOutput};
+pub use apply_patch::{is_patch_file, PatchCheckOutput};
 use arrange::ArrangeState;
 pub use arrange::ARRANGE_CHECK_JOB_LABEL;
 use avatars::{apply_avatar, AvatarBook};
@@ -166,6 +167,7 @@ pub use compare::{
 };
 use definitions::apply_definitions;
 pub use definitions::{DefinitionsState, DEFINITIONS_JOB_LABEL};
+pub use discard_undo::{BackedFile, DiscardBackup, DiscardUndone, RESTORE_LEFT_JOB_LABEL};
 use draft::{
     apply_draft, attach_search_draft, git_diff_shown, leave_draft, leave_draft_for, leave_slot,
     sync_draft, sync_files_draft, sync_search_draft, Drafts, SaveUndos,
@@ -738,6 +740,16 @@ pub enum RuntimeEvent {
         undone: bool,
         written: usize,
         files: Vec<LeftFile>,
+    },
+    /// Undo job `job` took a discard back, but left `files`: edits made
+    /// since clash with the old lines ([`Runtime::restore_left`] writes them
+    /// all the same). It wrote the `written` others. Comes before the job's
+    /// end.
+    DiscardLeft {
+        repo: PathBuf,
+        job: JobId,
+        written: usize,
+        files: Vec<PathBuf>,
     },
     /// A call was refused, nothing started: these unsaved edits would have
     /// been written over ([`Runtime::unsaved_in_reach`]).
@@ -1423,6 +1435,8 @@ pub struct RepoState {
     files_view: Option<Box<FilesView>>,
     /// Backups of recent discards (and applied patches), newest last.
     discards: Vec<DiscardBackup>,
+    /// The files undone discards left, newest last.
+    left: Vec<discard_undo::Left>,
     /// The unsaved edits those discards dropped.
     asides: draft::Asides,
     /// Apply patch's check.
@@ -1602,6 +1616,7 @@ impl RepoState {
             repo_search: None,
             files_view: None,
             discards: Vec::new(),
+            left: Vec::new(),
             asides: draft::Asides::default(),
             apply_patch: ApplyPatchState::default(),
             undo_order: UndoOrder::default(),
@@ -4604,7 +4619,8 @@ impl Runtime {
                 };
                 backend.apply_patch(&toplevel, &patch, mode, &guard, cancel)?;
                 Ok(if mode == PatchMode::Discard {
-                    JobOutput::Discarded(backups)
+                    let backup = DiscardBackup::after(backend, &toplevel, backups);
+                    JobOutput::Discarded(Box::new(backup))
                 } else {
                     JobOutput::Done
                 })
@@ -4701,7 +4717,8 @@ impl Runtime {
                 for (target, keys) in &parts {
                     discard_keys(backend, &toplevel, target, keys, cancel)?;
                 }
-                Ok(JobOutput::Discarded(backups))
+                let backup = DiscardBackup::after(backend, &toplevel, backups);
+                Ok(JobOutput::Discarded(Box::new(backup)))
             },
         ));
         let state = self.repos.get_mut(key)?;
@@ -4788,7 +4805,10 @@ impl Runtime {
     }
 
     /// Writes back the files of the most recent discard; unsaved edits it
-    /// dropped are unsaved edits again.
+    /// dropped are unsaved edits again. A file edited since keeps those
+    /// edits: the old lines come back beside them, or, where they clash, the
+    /// file is left and named in a [`RuntimeEvent::DiscardLeft`]
+    /// ([`Self::restore_left`] writes it all the same).
     pub fn undo_discard(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         self.clear_of_unsaved(key, &WriteReach::UndoDiscard)?;
@@ -4801,16 +4821,11 @@ impl Runtime {
             UNDO_DISCARD_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
-                let paths: Vec<&PathBuf> = backup.files.iter().map(|(path, _)| path).collect();
+                let paths: Vec<&PathBuf> = backup.files.iter().map(|f| &f.path).collect();
                 ctx.about(Object::files(&paths));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-                backend.restore_backup(&toplevel, &backup.files, cancel)?;
-                // The index last: it refreshes its entries against the files
-                // just written back.
-                if let Some(index) = &backup.index {
-                    backend.restore_index(&toplevel, index, cancel)?;
-                }
-                Ok(JobOutput::Done)
+                let undone = discard_undo::put_back(backend, &toplevel, backup, cancel)?;
+                Ok(JobOutput::DiscardUndone(Box::new(undone)))
             },
         ));
         state.undoing_discard(job, made_by, kept);
@@ -7525,8 +7540,14 @@ impl Runtime {
                 }
             }
         }
-        if [DISCARD_JOB_LABEL, UNDO_DISCARD_JOB_LABEL].contains(&label.as_str()) {
-            self.discard_landed(&repo, job, &kind);
+        if [
+            DISCARD_JOB_LABEL,
+            UNDO_DISCARD_JOB_LABEL,
+            RESTORE_LEFT_JOB_LABEL,
+        ]
+        .contains(&label.as_str())
+        {
+            self.discard_landed(&repo, job, &kind, out);
         }
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
@@ -7537,16 +7558,9 @@ impl Runtime {
             }
             out.push(RuntimeEvent::SelectionChanged { repo: repo.clone() });
         }
-        if let EventKind::Finished(Ok(JobOutput::Discarded(backups))) = &kind {
-            if !backups.is_empty() || label == DISCARD_JOB_LABEL {
-                state.keep_discard(
-                    job,
-                    DiscardBackup {
-                        files: backups.clone(),
-                        index: None,
-                        patch: false,
-                    },
-                );
+        if let EventKind::Finished(Ok(JobOutput::Discarded(backup))) = &kind {
+            if !backup.files.is_empty() || label == DISCARD_JOB_LABEL {
+                state.keep_discard(job, backup.as_ref().clone());
             }
         }
         let state = match kind {
@@ -7894,6 +7908,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::PageCounts(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
+        | JobOutput::DiscardUndone(_)
         | JobOutput::PatchCheck(_)
         | JobOutput::PatchApplied(_)
         | JobOutput::ShelvedLines(_)
@@ -8513,7 +8528,8 @@ fn write_restored(
             )
         })?;
     }
-    Ok(JobOutput::Discarded(backups))
+    let backup = DiscardBackup::after(backend, toplevel, backups);
+    Ok(JobOutput::Discarded(Box::new(backup)))
 }
 
 /// The working copy of `path` with the UTF-8 byte order mark its unstaged

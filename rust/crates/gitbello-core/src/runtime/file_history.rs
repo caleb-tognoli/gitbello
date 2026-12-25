@@ -457,14 +457,16 @@ impl Runtime {
             RESTORE_FROM_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
-                let backups = ctx.backend().restore_file_as(
+                let backend = ctx.backend();
+                let backups = backend.restore_file_as(
                     &toplevel,
                     &version.oid,
                     &version.path,
                     &dest,
                     ctx.cancel_token(),
                 )?;
-                Ok(JobOutput::Discarded(backups))
+                let backup = DiscardBackup::after(backend, &toplevel, backups);
+                Ok(JobOutput::Discarded(Box::new(backup)))
             },
         )))
     }

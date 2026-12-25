@@ -9,7 +9,6 @@ use crate::apply_patch::{
     looks_like_patch, parse_patch, read_patch_files, touched, ApplyHow, CommitsBlock, PatchCheck,
     APPLY_PATCH_JOB_LABEL, PATCH_CHECK_JOB_LABEL, SNIFF_BYTES,
 };
-use crate::backend::IndexBackup;
 
 /// The check the form asked for, per repository.
 #[derive(Default)]
@@ -28,17 +27,6 @@ pub(super) struct ApplyPatchState {
 pub struct PatchCheckOutput {
     generation: u64,
     result: Result<(PatchCheck, Vec<u8>), String>,
-}
-
-/// A discard's backups (or an applied patch's): the files' bytes as
-/// `(path, blob id)` (an empty id: the file did not exist) and, after a
-/// 3-way apply, their index entries.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DiscardBackup {
-    pub files: Vec<(PathBuf, String)>,
-    pub index: Option<IndexBackup>,
-    /// Pushed by an applied patch (Edit → Undo names it).
-    pub patch: bool,
 }
 
 /// Why reading the patch failed: the files are no patch.
@@ -193,9 +181,9 @@ impl Runtime {
                         };
                         backend.apply_patch_file(&toplevel, &bytes, three_way, cancel)?;
                         Ok(JobOutput::PatchApplied(Box::new(DiscardBackup {
-                            files,
                             index,
                             patch: true,
+                            ..DiscardBackup::after(backend, &toplevel, files)
                         })))
                     }
                     ApplyHow::Commits => {

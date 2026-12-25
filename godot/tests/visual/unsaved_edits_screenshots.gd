@@ -8,9 +8,9 @@ extends Node
 ## about a file changed on disk, then about what its save left, the Discard
 ## form with its Unsaved fact, an ignored file's diff before and after typing,
 ## the File menu (drawn in), Save all's toast with a file left and the toast
-## of its undo, the toasts of an operation core refused and of no room left,
-## the changed-on-disk strip (2x crop), Reload, a save (no dot; prints Edit →
-## Undo's label) and Settings → General. Each question, form and toast gets a
+## of its undo, a discard's undo that left a file, the toasts of an operation
+## core refused and of no room left, the changed-on-disk strip (2x crop),
+## Reload, a save (no dot; prints Edit → Undo's label) and Settings → General. Each question, form and toast gets a
 ## 2x crop and prints its text and buttons.
 ## Pass --repo=<dir>/shop (built by tests/visual/unsaved_edits_prep.sh <new
 ## dir>) --out=<directory>, with GITBELLO_CONFIG set to a scratch file (it
@@ -229,6 +229,20 @@ func _walk(theme: String) -> bool:
 	_write(FILE, text)
 	Actions.run_action(&"edit.undo")
 	await _shot_toast("undo-left-all", theme)
+	# A discard's undo, with the discarded line edited since.
+	_session.discard_paths(PackedStringArray([FILE]))
+	if not await _wait(func() -> bool:
+		return _session.can_undo_discard() and FileAccess.get_file_as_string(_repo.path_join(FILE)) != text):
+		return false
+	_write(FILE, FileAccess.get_file_as_string(_repo.path_join(FILE)).replace("float = 220.0", "float = 300.0"))
+	_changes.undo_discard()
+	await _shot_toast("discard-undo-left-one", theme)
+	_write(FILE, text)
+	if not await _wait(func() -> bool: return _session.change_index(FILE) >= 0):
+		return false
+	_select(FILE)
+	if not await _shows(FILE):
+		return false
 
 	# An ignored file: plain text, only what is typed marked.
 	_changes.filter_field().set_option("ignored", true)
