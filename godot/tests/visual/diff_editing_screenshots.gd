@@ -4,7 +4,8 @@ extends Node
 ## typing, Enter keeping the tab indent, Backspace joining lines, a double
 ## click on a word and typing over it, Tab indenting two selected lines, Alt+Up
 ## moving a line, Ctrl+C and Ctrl+V duplicating a line, Ctrl+Z, Shift+Alt+Down
-## copying two selected lines, Ctrl+Shift+K deleting a line, Down opening
+## copying two selected lines, Ctrl+K commenting three selected lines and
+## Ctrl+/ taking the comments off, Ctrl+Shift+K deleting a line, Down opening
 ## the gap below the hunk, Ctrl+Down to the next change, the right side typed
 ## on side by side, and Escape leaving the text for its line. Each shot
 ## prints the caret and the edited lines.
@@ -133,6 +134,19 @@ func _walk(theme: String) -> bool:
 	await _shot("shift-alt-down-duplicates-the-selected-lines", theme)
 	_press("Ctrl+Z")
 	await _wait(func() -> bool: return _session.draft_line_text(6) != "const JUMP: float = -420.0", 5000)
+	# Ctrl+K comments the selected lines at the indent they share, Ctrl+/
+	# takes the comments off.
+	_click(9, 1)
+	_press("Shift+Down")
+	_press("Shift+Down")
+	_press("Shift+End")
+	_press("Ctrl+K")
+	await _until_line(9, "\t# if not is_on_floor():")
+	await _shot("ctrl-k-comments-the-selected-lines", theme)
+	_press("Ctrl+Slash")
+	await _until_line(9, "\tif not is_on_floor():")
+	await _shot("ctrl-slash-takes-the-comments-off", theme)
+	_press("Escape")
 	# Ctrl+Shift+K deletes the caret's line; the caret stays at its column.
 	var after_jump: String = _session.draft_line_text(5)
 	_click(4, 8)

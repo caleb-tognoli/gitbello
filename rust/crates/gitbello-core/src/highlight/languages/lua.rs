@@ -2,7 +2,7 @@ use super::super::generic::{Spec, SpecLexer, Str, BACKSLASH, HOOK_STATE};
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, is_ident, scan_while};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static SPEC: Spec = Spec {
     line_comments: &["--"],
@@ -141,6 +141,7 @@ pub static LUA: LanguageDef = LanguageDef {
     extensions: &["lua", "rockspec"],
     file_names: &[".luacheckrc"],
     shebangs: &["lua", "luajit"],
+    comments: Comments::Line("--"),
     lexer: &LEXER,
     hints: no_hints,
 };

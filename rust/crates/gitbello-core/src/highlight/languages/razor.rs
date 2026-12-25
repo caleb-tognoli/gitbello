@@ -5,7 +5,7 @@ use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::{ident_end, is_ident, scan_while, string_end};
 use super::super::LineState;
-use super::{markup, no_hints, Language, LanguageDef};
+use super::{markup, no_hints, Comments, Language, LanguageDef};
 
 /// Directives, at a line's start, with C# after them.
 const DIRECTIVES: &[&str] = &[
@@ -915,6 +915,7 @@ pub static RAZOR: LanguageDef = LanguageDef {
     extensions: &["razor", "cshtml"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Block("@*", "*@"),
     lexer: &LEXER,
     hints: no_hints,
 };

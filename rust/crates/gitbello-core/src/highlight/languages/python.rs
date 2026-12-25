@@ -4,7 +4,7 @@ use super::super::generic::{
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::word_start;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static FORMAT: &[Interp] = &[Interp {
     open: "{",
@@ -126,6 +126,7 @@ pub static PYTHON: LanguageDef = LanguageDef {
     extensions: &["py", "pyi", "pyw"],
     file_names: &[],
     shebangs: &["python"],
+    comments: Comments::Line("#"),
     lexer: &LEXER,
     hints: no_hints,
 };

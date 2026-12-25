@@ -80,6 +80,8 @@ func run() -> void:
 	expect_eq(Actions.shortcuts(&"app.command_palette"), PackedStringArray(["Ctrl+Shift+P"]),
 			"and takes it from the palette, which keeps its other key")
 	expect(Actions.is_modified(&"app.command_palette"), "the palette counts as changed")
+	expect_eq(Actions.shortcuts(&"diff.toggle_comment"), PackedStringArray(["Ctrl+Slash"]),
+			"and from Toggle comment, which shares it with the palette")
 
 	# Contexts that never show together share keys; nested ones do not
 	page.record(&"changes.undo_discard")
@@ -128,7 +130,7 @@ func run() -> void:
 	await get_tree().process_frame
 	expect(page.is_row_shown(&"app.about") and page.is_row_shown(&"changes.undo_discard"), "Changed shows changed rows")
 	expect(not page.is_row_shown(&"sync.fetch"), "and hides the others")
-	expect_eq(page.changed_filter.text, "Changed  2", "the chip counts them")
+	expect_eq(page.changed_filter.text, "Changed  3", "the chip counts them")
 	page.changed_filter.button_pressed = false
 	page.toggle_section("App")
 	expect(not page.is_row_shown(&"app.about"), "a folded section hides its rows")

@@ -2,7 +2,7 @@ use super::super::generic::{matching, Escape, Interp, Spec, SpecLexer, Str};
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{is_ident, scan_while, word_start};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 static INTERP: &[Interp] = &[Interp {
     open: "$(",
@@ -186,6 +186,7 @@ pub static POWERSHELL: LanguageDef = LanguageDef {
     extensions: &["ps1", "psm1", "psd1"],
     file_names: &[],
     shebangs: &["pwsh", "powershell"],
+    comments: Comments::Line("#"),
     lexer: &LEXER,
     hints: no_hints,
 };

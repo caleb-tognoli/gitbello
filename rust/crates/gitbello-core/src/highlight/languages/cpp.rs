@@ -1,6 +1,6 @@
 use super::super::generic::{Escape, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static STRINGS: &[Str] = &[
     Str::new("R\"(", ")\"", Escape::None),
@@ -117,6 +117,7 @@ pub static CPP: LanguageDef = LanguageDef {
     ],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

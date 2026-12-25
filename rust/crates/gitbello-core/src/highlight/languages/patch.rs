@@ -1,6 +1,6 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// Lines of a patch that are headers whole.
 const HEADERS: &[&str] = &[
@@ -78,6 +78,7 @@ pub static PATCH: LanguageDef = LanguageDef {
     extensions: &["diff", "patch", "rej"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::None,
     lexer: &PatchLexer,
     hints: no_hints,
 };

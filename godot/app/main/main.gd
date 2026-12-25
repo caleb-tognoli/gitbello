@@ -1711,6 +1711,10 @@ func _register_actions() -> void:
 	Actions.register(&"diff.select_all", "Select all", "Edit",
 			func() -> void: _focused_diff().select_all(), PackedStringArray(["Ctrl+A"]),
 			func() -> bool: return _focused_diff() != null and _focused_diff().row_count() > 0)
+	Actions.register(&"diff.toggle_comment", "Toggle comment", "Edit",
+			func() -> void: _focused_diff().editor.toggle_comment(), PackedStringArray(["Ctrl+K", "Ctrl+Slash"]),
+			func() -> bool: return _focused_diff() != null and _focused_diff().is_editing(),
+			_says("Click a line of the file to edit it"))
 	Actions.register(&"diff.toggle_whole_file", "Show whole file", "View",
 			func() -> void: _shown_diff_panel().toggle_whole_file(), PackedStringArray(),
 			func() -> bool: return _shown_diff_panel() != null)

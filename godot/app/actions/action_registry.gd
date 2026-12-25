@@ -536,13 +536,15 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	# row there.
 	&"diff.replace": &"Changes",
 }
-## Actions of a view that share their key with a global one on purpose, and
+## Actions of a view that share their keys with global ones on purpose, and
 ## which: while the view's action can run, the key is its own (Ctrl+W closes
-## a file in Files, else the repository tab). The pair is no conflict.
-const KEY_PARTNERS: Dictionary[StringName, StringName] = {
-	&"files.close_tab": &"tab.close",
-	&"files.next_tab": &"tab.next",
-	&"files.previous_tab": &"tab.previous",
+## a file in Files, else the repository tab). The pairs are no conflict.
+const KEY_PARTNERS: Dictionary[StringName, Array] = {
+	&"files.close_tab": [&"tab.close"],
+	&"files.next_tab": [&"tab.next"],
+	&"files.previous_tab": [&"tab.previous"],
+	# With the caret in a file's text.
+	&"diff.toggle_comment": [&"app.command_palette", &"app.keyboard_shortcuts"],
 }
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.
@@ -968,7 +970,7 @@ func reset_all_shortcuts() -> void:
 
 ## The other actions that `text` would clash with if `id` used it: those
 ## with the same key in a context that can show at the same time, but its
-## partner (`KEY_PARTNERS`).
+## partners (`KEY_PARTNERS`).
 func conflicts(id: StringName, text: String) -> Array[StringName]:
 	var out: Array[StringName] = []
 	var event: InputEventKey = Shortcuts.parse(text)
@@ -978,7 +980,7 @@ func conflicts(id: StringName, text: String) -> Array[StringName]:
 	for other: StringName in _actions:
 		if other == id or not contexts_overlap(action.context, _actions[other].context):
 			continue
-		if KEY_PARTNERS.get(id, &"") == other or KEY_PARTNERS.get(other, &"") == id:
+		if other in KEY_PARTNERS.get(id, []) or id in KEY_PARTNERS.get(other, []):
 			continue
 		for shortcut: InputEventKey in _shortcut_events(other):
 			if Shortcuts.matches(event, shortcut):
@@ -1023,6 +1025,12 @@ func action_for_event(event: InputEventKey) -> StringName:
 		if instead != &"":
 			return instead
 	return first
+
+
+## Whether `event` presses a shortcut of `id`, for a control that takes the
+## key itself.
+func is_pressed(id: StringName, event: InputEventKey) -> bool:
+	return _actions.has(id) and _is_pressed(id, event)
 
 
 ## Whether `event` presses a shortcut of `id`.

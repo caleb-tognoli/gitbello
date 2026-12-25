@@ -1,7 +1,7 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::scan_while;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// Ignore files (`.gitignore` and its kin): `#` comments, `!` before a
 /// pattern as a keyword, and in patterns the wildcards (`*`, `**`, `?`,
@@ -152,6 +152,7 @@ pub static IGNORE: LanguageDef = LanguageDef {
         ".fdignore",
     ],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &IgnoreLexer,
     hints: no_hints,
 };
@@ -162,6 +163,7 @@ pub static GITATTRIBUTES: LanguageDef = LanguageDef {
     extensions: &["gitattributes"],
     file_names: &[".gitattributes"],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &AttributesLexer,
     hints: no_hints,
 };

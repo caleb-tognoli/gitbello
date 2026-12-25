@@ -1,5 +1,5 @@
 use super::super::generic::{Keys, Spec, SpecLexer, Str, BACKSLASH};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// JSON with the JSONC and JSON5 additions: comments, single quotes and
 /// bare keys.
@@ -30,6 +30,7 @@ pub static JSON: LanguageDef = LanguageDef {
     ],
     file_names: &[".babelrc", ".eslintrc", ".prettierrc"],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

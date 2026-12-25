@@ -2996,6 +2996,19 @@ impl RepoSession {
         })
     }
 
+    /// Comments lines `first..=last` in the file's language, or uncomments
+    /// them when they all are comments (Toggle comment). Nothing changes in
+    /// a file whose language has no comments, or when the lines of one with
+    /// only block comments already hold one.
+    #[func]
+    fn draft_toggle_comment(&self, first: i64, last: i64, caret: Vector2i) -> Vector2i {
+        self.draft_edit(DraftOp::ToggleComment {
+            first: index_in(first),
+            last: index_in(last),
+            caret: caret_in(caret),
+        })
+    }
+
     /// Pastes whole lines (copied without a selection) as new lines below
     /// the caret's line; the caret moves onto the last pasted line.
     #[func]

@@ -4,9 +4,10 @@ extends SmokeTest
 ## delete words, indent and outdent, move, duplicate and delete lines, copy
 ## and paste whole lines, undo and redo, walk into a gap (which opens), jump
 ## to the next change and save; the caret blinks without the rows being drawn
-## again; Escape gives the diff its own keys back (Enter picks lines); side
+## again, and Ctrl+K and Ctrl+/ toggle a comment; Escape gives the diff its own keys back (Enter picks lines); side
 ## by side, the right side is edited and the left is not.
-## Uses fixture `repo-19`; GDScript only writes edit.txt, the app runs git.
+## Uses fixture `repo-19`; GDScript only writes edit.txt and code.py, the app
+## runs git.
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -71,6 +72,8 @@ func run() -> void:
 	await get_tree().process_frame
 	expect_eq(drawn[0], 0, "a blink draws no row again")
 	_diff.draw.disconnect(count_draw)
+	press("Ctrl+K")
+	expect(not main.palette().visible and _line(4) == "    line five", "Ctrl+K changes nothing in plain text")
 	type_text("my ")
 	expect(await _shows(4, "    my line five"), "typing goes in at the caret: %s" % _line(4))
 	expect(_diff.is_editing(), "still editing after the rows reload")
@@ -211,6 +214,29 @@ func run() -> void:
 	press("Ctrl+Z")
 	expect(await _shows(4, "    my line five"), "and Ctrl+Z")
 	panel.choose_mode("unified")
+
+	# Toggle comment, in a file whose language has them.
+	_session.discard_draft()
+	write_file(repo.path_join("code.py"), "def a():\n    b()\n")
+	expect(await wait_until(func() -> bool: return _session.change_index("code.py") >= 0), "code.py is a new change")
+	list.grab_focus()
+	list.select_only(_session.change_index("code.py"))
+	expect(not _diff.caret_blinks(), "no caret blinks without the focus")
+	expect(await wait_until(func() -> bool:
+		return String(_session.draft_status().get("path", "")) == "code.py" \
+				and bool(_session.draft_status().get("ready", false)) and _row_of(1) >= 0), "code.py and its draft load")
+	_click(_row_of(1), 5)
+	press("Ctrl+K")
+	expect(await _shows(1, "    # b()"), "Ctrl+K comments the line: %s" % _line(1))
+	expect(not main.palette().visible, "the palette stays closed")
+	expect_eq(editor.caret(), Vector2i(1, 7), "the caret stays on its text")
+	press("Shift+Up")
+	press("Ctrl+Slash")
+	expect(await _shows(0, "# def a():") and await _shows(1, "#     # b()"),
+			"Ctrl+/ comments the selected lines: '%s' '%s'" % [_line(0), _line(1)])
+	expect(editor.has_range(), "they stay selected")
+	Actions.run_action(&"diff.toggle_comment")
+	expect(await _shows(0, "def a():") and await _shows(1, "    # b()"), "the action takes the comments off")
 
 	DiffEditing.clipboard_set = clipboard_set
 	DiffEditing.clipboard_get = clipboard_get

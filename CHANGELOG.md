@@ -77,6 +77,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - With commit groups, a line joins the group whose view you typed it in, even when you save
   the file from another view; lines typed in Search join a group only right beside its lines.
 
+- **Toggle comment** with Ctrl+K or Ctrl+/ comments the caret's line or the selected lines in
+  the file's language, or takes the comments off. Anywhere else Ctrl+K still opens the command
+  palette and Ctrl+/ the shortcuts.
 - **Carets blink**, in files and in every text field.
 
 ### Undo keeps newer edits

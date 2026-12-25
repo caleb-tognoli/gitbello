@@ -1,7 +1,7 @@
 use super::super::hints::{sniff_delimiter, FileHints};
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
-use super::LanguageDef;
+use super::{Comments, LanguageDef};
 
 /// Delimiter-separated values: field `i` as `column.(i % 8)` and the
 /// delimiters as punctuation. The delimiter comes from the file's hints
@@ -66,6 +66,7 @@ pub static CSV: LanguageDef = LanguageDef {
     extensions: &["csv"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::None,
     lexer: &CsvLexer,
     hints: sniffed,
 };
@@ -76,6 +77,7 @@ pub static TSV: LanguageDef = LanguageDef {
     extensions: &["tsv", "tab"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::None,
     lexer: &CsvLexer,
     hints: tabs,
 };

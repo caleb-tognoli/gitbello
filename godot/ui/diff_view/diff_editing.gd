@@ -30,7 +30,8 @@ extends RefCounted
 ## by words), the arrows (Ctrl by words; Shift extends), Home (the indent,
 ## then the line's start), End, Page Up/Down, Ctrl+Home/End, Ctrl+Up/Down
 ## (the next or previous change), Alt+Up/Down (move the lines), Ctrl+A,
-## Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) and Ctrl+S.
+## Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) and Ctrl+S, and
+## Toggle comment's (`diff.toggle_comment`: Ctrl+K or Ctrl+/ unless changed).
 
 const TAB_WIDTH: int = 4
 ## How long an edit's caret waits for its rows before it shows anyway (s).
@@ -278,7 +279,13 @@ static func _holds(key: InputEventKey) -> bool:
 	if key.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
 			KEY_BACKSPACE, KEY_DELETE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB]:
 		return true
+	if _toggles_comment(key):
+		return true
 	return key.is_command_or_control_pressed() and key.keycode in [KEY_Z, KEY_Y, KEY_X, KEY_V, KEY_A, KEY_C, KEY_K]
+
+
+static func _toggles_comment(key: InputEventKey) -> bool:
+	return Actions.is_pressed(&"diff.toggle_comment", key)
 
 
 func _hold(key: InputEventKey) -> void:
@@ -326,6 +333,11 @@ func handle_key(key: InputEventKey) -> bool:
 	var ctrl: bool = key.is_command_or_control_pressed()
 	var shift: bool = key.shift_pressed
 	var alt: bool = key.alt_pressed
+	if _toggles_comment(key):
+		# Held down, it would flicker.
+		if not key.echo:
+			toggle_comment()
+		return true
 	if ctrl and shift and not alt and key.keycode == KEY_K:
 		_delete_lines()
 		return true
@@ -541,6 +553,22 @@ func _duplicate_lines(up: bool) -> void:
 func _delete_lines() -> void:
 	var lines: Vector2i = _touched_lines()
 	_edited(session.draft_delete_lines(lines.x, lines.y, _caret))
+
+
+## The caret's or the selected lines are commented in the file's language,
+## or uncommented when they all are comments; the selection stays on them.
+func toggle_comment() -> void:
+	if not _active or not editable():
+		return
+	var lines: Vector2i = _touched_lines()
+	var kept: Vector2i = _anchor
+	var spans: bool = has_range()
+	var width: int = _width(kept.x)
+	_edited(session.draft_toggle_comment(lines.x, lines.y, _caret))
+	if spans and not _awaiting and _stale:
+		# From a line's start, the selection takes the marker in.
+		var column: int = maxi(0, kept.y + _width(kept.x) - width) if kept.y > 0 else 0
+		_anchor = Vector2i(kept.x, column)
 
 
 ## Ctrl+X: the selection, or the caret's line whole.

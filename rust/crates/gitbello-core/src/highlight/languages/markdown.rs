@@ -4,7 +4,7 @@ use super::super::detect;
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::{is_ident, scan_while};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 /// Block markers by the line's start (headings, quotes, fences with their
 /// language as a type, rules, list markers and task boxes, table rows),
@@ -349,6 +349,7 @@ pub static MARKDOWN: LanguageDef = LanguageDef {
     extensions: &["md", "markdown", "mdx", "mdown", "mkd"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Block("<!--", "-->"),
     lexer: &MarkdownLexer,
     hints: no_hints,
 };

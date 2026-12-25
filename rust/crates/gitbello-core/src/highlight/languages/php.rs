@@ -2,7 +2,7 @@ use super::super::generic::{heredoc, matching, outside_code, Spec, SpecLexer, St
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::{ident_end, is_ident, scan_while, string_end, word_start};
-use super::{markup, no_hints, Language, LanguageDef};
+use super::{markup, no_hints, Comments, Language, LanguageDef};
 
 /// PHP code (between `<?php` and `?>`).
 static SPEC: Spec = Spec {
@@ -352,6 +352,7 @@ pub static PHP: LanguageDef = LanguageDef {
     extensions: &["php", "phtml", "php3", "php4", "php5", "phps"],
     file_names: &[],
     shebangs: &["php"],
+    comments: Comments::Line("//"),
     lexer: &FILE,
     hints: no_hints,
 };

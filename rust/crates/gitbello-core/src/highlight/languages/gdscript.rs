@@ -2,7 +2,7 @@ use super::super::generic::{Escape, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{is_ident, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static SPEC: Spec = Spec {
     line_comments: &["#"],
@@ -96,6 +96,7 @@ pub static GDSCRIPT: LanguageDef = LanguageDef {
     extensions: &["gd"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &LEXER,
     hints: no_hints,
 };

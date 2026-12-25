@@ -2,7 +2,7 @@ use super::super::generic::matching;
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{is_ident, scan_while};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 /// Make's own functions (`$(patsubst …)`).
 static FUNCTIONS: &[&str] = &[
@@ -196,6 +196,7 @@ pub static MAKEFILE: LanguageDef = LanguageDef {
     extensions: &["mk", "mak", "make"],
     file_names: &["makefile", "gnumakefile"],
     shebangs: &["make"],
+    comments: Comments::Line("#"),
     lexer: &MakefileLexer,
     hints: no_hints,
 };

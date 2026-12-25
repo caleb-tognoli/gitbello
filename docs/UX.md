@@ -439,7 +439,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 
 | Keys | Action |
 |---|---|
-| Ctrl+K / Ctrl+Shift+P | command palette |
+| Ctrl+K / Ctrl+Shift+P | command palette (with the caret in a file's text, Ctrl+K toggles a comment) |
 | Ctrl+Tab / Ctrl+Shift+Tab | next / previous repo tab; in Files with a file open, next / previous file |
 | Ctrl+W | close the repo tab; in Files with a file open, the file |
 | Ctrl+Shift+T | reopen closed tab |
@@ -457,7 +457,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+N | Home tab |
 | Ctrl+O | add existing folder |
 | Ctrl+, | Settings |
-| Ctrl+/ | Settings → Keyboard |
+| Ctrl+/ | Settings → Keyboard (with the caret in a file's text, toggles a comment) |
+| Ctrl+K, Ctrl+/ in a file's text | comment or uncomment the caret's or the selected lines |
 | Ctrl+F | find: in the focused diff or Blame, Find in file; else the current view's filter or search field |
 | Ctrl+Shift+F | Search in files (the selected text, else the last search) |
 | F12, Ctrl+click | find the definition of the name at the caret, or clicked, in a diff, Blame, Files or Search's preview |

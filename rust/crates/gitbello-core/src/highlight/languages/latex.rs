@@ -1,7 +1,7 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::scan_while;
-use super::{fence_language, no_hints, Language, LanguageDef};
+use super::{fence_language, no_hints, Comments, Language, LanguageDef};
 
 /// Commands as macros (structural ones as keywords), environment names
 /// after `\begin`/`\end` as types, `%` comments, escaped characters, `&`
@@ -692,6 +692,7 @@ pub static LATEX: LanguageDef = LanguageDef {
     extensions: &["tex", "sty", "cls", "ltx", "dtx"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("%"),
     lexer: &LatexLexer,
     hints: no_hints,
 };

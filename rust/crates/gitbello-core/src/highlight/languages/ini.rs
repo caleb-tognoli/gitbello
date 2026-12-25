@@ -1,7 +1,7 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{number_end, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// `[section]` headers as types (a quoted subsection too), `key = value`
 /// with the key as a key, comments on their own line, and in values numbers
@@ -103,6 +103,7 @@ pub static INI: LanguageDef = LanguageDef {
         ".pypirc",
     ],
     shebangs: &[],
+    comments: Comments::Line(";"),
     lexer: &IniLexer,
     hints: no_hints,
 };

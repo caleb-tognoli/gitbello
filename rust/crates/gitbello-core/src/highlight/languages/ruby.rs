@@ -4,7 +4,7 @@ use super::super::generic::{
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, is_ident, string_end, word_start};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static INTERP: &[Interp] = &[Interp {
     open: "#{",
@@ -306,6 +306,7 @@ pub static RUBY: LanguageDef = LanguageDef {
         "fastfile",
     ],
     shebangs: &["ruby"],
+    comments: Comments::Line("#"),
     lexer: &LEXER,
     hints: no_hints,
 };

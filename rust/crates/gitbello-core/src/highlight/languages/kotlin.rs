@@ -1,6 +1,6 @@
 use super::super::generic::{Escape, Interp, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static INTERP: &[Interp] = &[Interp {
     open: "${",
@@ -103,6 +103,7 @@ pub static KOTLIN: LanguageDef = LanguageDef {
     extensions: &["kt", "kts"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

@@ -1,7 +1,7 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::scan_while;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// Entries: `@article` as a keyword, the citation key as a constant, field
 /// names as keys, `=` and `#` as operators, braces and quotes as
@@ -329,6 +329,7 @@ pub static BIBTEX: LanguageDef = LanguageDef {
     extensions: &["bib"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("%"),
     lexer: &BibtexLexer,
     hints: no_hints,
 };

@@ -1,6 +1,6 @@
 use super::super::generic::{Escape, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static SPEC: Spec = Spec {
     line_comments: &["//"],
@@ -88,6 +88,7 @@ pub static GO: LanguageDef = LanguageDef {
     extensions: &["go"],
     file_names: &["go.mod", "go.work"],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

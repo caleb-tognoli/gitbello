@@ -48,6 +48,17 @@ mod typescript;
 mod yaml;
 mod zig;
 
+/// How Toggle comment writes a language's comments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comments {
+    /// The format has none.
+    None,
+    /// To the end of the line, after this marker.
+    Line(&'static str),
+    /// Between these markers, for languages with nothing shorter.
+    Block(&'static str, &'static str),
+}
+
 /// A language: how files are recognised and how they are lexed.
 pub struct LanguageDef {
     /// Stable id (`rust`), also the folder of its test sample.
@@ -61,6 +72,7 @@ pub struct LanguageDef {
     /// Interpreter names a shebang line may give (`python`, `bash`),
     /// version numbers stripped.
     pub shebangs: &'static [&'static str],
+    pub comments: Comments,
     pub lexer: &'static dyn Lexer,
     /// Settings derived once per file from some of its lines.
     pub hints: fn(&[String]) -> FileHints,
@@ -137,6 +149,10 @@ impl Language {
 
     pub fn name(self) -> &'static str {
         self.0.name
+    }
+
+    pub fn comments(self) -> Comments {
+        self.0.comments
     }
 
     pub fn def(self) -> &'static LanguageDef {

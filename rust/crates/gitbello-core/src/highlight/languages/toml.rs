@@ -2,7 +2,7 @@ use super::super::generic::{lex_str_to, Escape, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{is_ident, scan_while};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static BASIC: Str = Str::new("\"", "\"", BACKSLASH);
 static LITERAL: Str = Str::new("'", "'", Escape::None);
@@ -209,6 +209,7 @@ pub static TOML: LanguageDef = LanguageDef {
         "pdm.lock",
     ],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &TomlLexer,
     hints: no_hints,
 };

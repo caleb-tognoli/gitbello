@@ -2,7 +2,7 @@ use super::super::generic::{lex_str_to, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::{ident_end, is_ident, number_end, scan_while};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 static STRING: Str = Str::lines("\"", "\"", BACKSLASH);
 
@@ -239,6 +239,7 @@ pub static GODOT_RESOURCE: LanguageDef = LanguageDef {
     extensions: &["tscn", "tres", "godot", "import", "gdextension", "remap"],
     file_names: &["export_presets.cfg"],
     shebangs: &[],
+    comments: Comments::Line(";"),
     lexer: &GodotResourceLexer,
     hints: no_hints,
 };

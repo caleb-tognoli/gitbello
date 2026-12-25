@@ -1,7 +1,7 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{find_end, is_ident, number_end, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {
@@ -650,6 +650,7 @@ pub static CSS: LanguageDef = LanguageDef {
     extensions: &["css"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Block("/*", "*/"),
     lexer: &STYLESHEET,
     hints: no_hints,
 };
@@ -660,6 +661,7 @@ pub static SCSS: LanguageDef = LanguageDef {
     extensions: &["scss"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &CssLexer {
         dialect: Dialect::Scss,
         declarations: false,
@@ -673,6 +675,7 @@ pub static LESS: LanguageDef = LanguageDef {
     extensions: &["less"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &CssLexer {
         dialect: Dialect::Less,
         declarations: false,

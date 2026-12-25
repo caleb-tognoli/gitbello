@@ -1,6 +1,6 @@
 use super::super::generic::{Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 pub(super) static STRINGS: &[Str] = &[
     Str::new("u8\"", "\"", BACKSLASH),
@@ -102,6 +102,7 @@ pub static C: LanguageDef = LanguageDef {
     extensions: &["c"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

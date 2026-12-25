@@ -1,6 +1,6 @@
 use super::super::generic::{Interp, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 pub(super) static KEYWORDS: &[&str] = &[
     "async",
@@ -84,6 +84,7 @@ pub static JAVASCRIPT: LanguageDef = LanguageDef {
     extensions: &["js", "mjs", "cjs", "jsx"],
     file_names: &[],
     shebangs: &["node", "deno", "bun"],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

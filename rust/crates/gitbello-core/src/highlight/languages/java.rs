@@ -1,6 +1,6 @@
 use super::super::generic::{Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static SPEC: Spec = Spec {
     line_comments: &["//"],
@@ -76,6 +76,7 @@ pub static JAVA: LanguageDef = LanguageDef {
     extensions: &["java"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

@@ -1,6 +1,6 @@
 use super::super::generic::{Interp, Spec, SpecLexer, Str, BACKSLASH};
 use super::javascript::{CONSTANTS, CONTROL, DEFINITIONS};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static STRINGS: &[Str] = &[
     Str {
@@ -89,6 +89,7 @@ pub static TYPESCRIPT: LanguageDef = LanguageDef {
     extensions: &["ts", "mts", "cts", "tsx"],
     file_names: &[],
     shebangs: &["ts-node", "tsx"],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

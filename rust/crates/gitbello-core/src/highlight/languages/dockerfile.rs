@@ -2,7 +2,7 @@ use super::super::generic::{dollar_end, lex_str, Spec, SpecLexer, Str, BACKSLASH
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{is_ident, scan_while};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 /// An exec form's `["cmd", "arg"]`: a command line, so its strings keep
 /// their colour (JSON leaves values plain).
@@ -214,6 +214,7 @@ pub static DOCKERFILE: LanguageDef = LanguageDef {
     extensions: &["dockerfile", "containerfile"],
     file_names: &["dockerfile", "containerfile"],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &DockerfileLexer,
     hints: no_hints,
 };

@@ -63,6 +63,8 @@ keys,en,it
 "Next change","Next change","Modifica successiva"
 "Previous change","Previous change","Modifica precedente"
 "Go to moved lines","Go to moved lines","Vai alle righe spostate"
+"Toggle comment","Toggle comment","Commenta o decommenta"
+"Click a line of the file to edit it","Click a line of the file to edit it","Fai clic su una riga del file per modificarla"
 "Put the caret on moved lines","Put the caret on moved lines","Metti il cursore sulle righe spostate"
 "Moved to line %d","Moved to line %d","Spostate alla riga %d"
 "Moved from line %d","Moved from line %d","Spostate dalla riga %d"

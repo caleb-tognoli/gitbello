@@ -88,6 +88,12 @@ pub enum DraftOp {
         outdent: bool,
         caret: Caret,
     },
+    /// Lines commented or uncommented (see [`Draft::toggle_comment`]).
+    ToggleComment {
+        first: usize,
+        last: usize,
+        caret: Caret,
+    },
     PasteLines {
         caret: Caret,
         text: String,
@@ -134,6 +140,7 @@ impl DraftOp {
             }
             Self::DuplicateLines { first, last, .. }
             | Self::DeleteLines { first, last, .. }
+            | Self::ToggleComment { first, last, .. }
             | Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
             Self::PasteLines { caret, .. } => Some((caret.0, caret.0)),
             Self::ReplaceFound { at: Some(at), .. } => Some((at.0, at.0)),
@@ -202,6 +209,9 @@ impl DraftOp {
                     .copied()
                     .unwrap_or(0);
                 Some((caret.0, (caret.1 as isize + shift).max(0) as usize))
+            }
+            Self::ToggleComment { first, last, caret } => {
+                draft.toggle_comment(first, last, caret, now)
             }
             Self::PasteLines { caret, text } => Some(draft.paste_lines(caret, &text, now)),
             Self::ReplaceFound {

@@ -4,7 +4,7 @@ use super::super::generic::{
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, is_ident, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static INTERP: &[Interp] = &[Interp {
     open: "{",
@@ -870,6 +870,7 @@ pub static CSHARP: LanguageDef = LanguageDef {
     extensions: &["cs", "csx"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("//"),
     lexer: &LEXER,
     hints: no_hints,
 };

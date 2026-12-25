@@ -14,6 +14,7 @@
 //! break: a file ending in a newline has an empty last line, which no diff
 //! row shows (git has no record for it).
 
+mod comments;
 pub mod xdiff;
 mod xhistogram;
 
@@ -948,6 +949,39 @@ impl Draft {
         deltas
     }
 
+    /// Comments lines `first..=last` in the file's language, or uncomments
+    /// them when they all are comments (see [`comments::toggle`]). The caret
+    /// stays on its text. `None` when nothing changes.
+    pub fn toggle_comment(
+        &mut self,
+        first: usize,
+        last: usize,
+        caret: Caret,
+        now: Instant,
+    ) -> Option<Caret> {
+        let shown = self.line_count();
+        let (first, last) = (first.min(last), first.max(last).min(shown.max(1) - 1));
+        if first > last {
+            return None;
+        }
+        let top = self.lines.first().map(|l| l.text.as_str());
+        let language = crate::highlight::detect(&self.path, top)?;
+        let mut lines = self.lines[first..=last].to_vec();
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        let toggled = comments::toggle(&texts, language.comments())?;
+        let mut after = caret;
+        if let Some(line) = caret.0.checked_sub(first).and_then(|at| toggled.get(at)) {
+            let byte = byte_at(&lines[caret.0 - first].text, caret.1);
+            after.1 = display_width(&line.text[..line.carry(byte)]);
+        }
+        for (line, new) in lines.iter_mut().zip(toggled) {
+            line.text = new.text;
+        }
+        let edit = self.splice(first, last, lines);
+        self.record(EditKind::Other, edit, caret, after, now, false);
+        Some(after)
+    }
+
     /// Pastes whole lines (copied without a selection) as new lines below
     /// `caret`'s line; the caret moves onto the last pasted line, at its
     /// column where that line is long enough.
@@ -1439,6 +1473,26 @@ mod tests {
         assert_eq!(d.indent_unit(), "  ");
         d.indent_lines(1, 2, true, (1, 0), at(0));
         assert_eq!(text(&d), "a:\nb\n  c\n");
+    }
+
+    #[test]
+    fn toggles_comments_in_the_files_language() {
+        let mut d = Draft::new(Path::new("a.py"), b"def a():\r\n\tb()\r\n").expect("text");
+        // The caret (after the tab) stays on `b`; one undo step each.
+        assert_eq!(d.toggle_comment(1, 1, (1, 4), at(0)), Some((1, 6)));
+        assert_eq!(text(&d), "def a():\r\n\t# b()\r\n");
+        assert_eq!(d.toggle_comment(1, 0, (1, 6), at(10)), Some((1, 6)));
+        assert_eq!(text(&d), "# def a():\r\n# \t# b()\r\n");
+        assert_eq!(d.undo(), Some((1, 6)));
+        assert_eq!(d.toggle_comment(1, 1, (1, 6), at(20)), Some((1, 4)));
+        assert_eq!(text(&d), "def a():\r\n\tb()\r\n");
+        // A language by its first line, and a file without one.
+        let mut d = Draft::new(Path::new("run"), b"#!/bin/sh\nls\n").expect("text");
+        assert!(d.toggle_comment(1, 1, (1, 0), at(0)).is_some());
+        assert_eq!(text(&d), "#!/bin/sh\n# ls\n");
+        let mut d = draft("a\n");
+        assert_eq!(d.toggle_comment(0, 0, (0, 0), at(0)), None);
+        assert!(!d.is_dirty());
     }
 
     #[test]

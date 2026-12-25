@@ -2,7 +2,7 @@ use super::super::generic::{heredoc, matching, Escape, Interp, Spec, SpecLexer, 
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, is_ident, scan_while};
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 static SPEC: Spec = Spec {
     line_comments: &["#"],
@@ -153,6 +153,7 @@ pub static SHELL: LanguageDef = LanguageDef {
         ".envrc",
     ],
     shebangs: &["sh", "bash", "zsh", "dash", "ksh", "fish"],
+    comments: Comments::Line("#"),
     lexer: &LEXER,
     hints: no_hints,
 };

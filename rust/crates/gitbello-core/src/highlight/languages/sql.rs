@@ -2,7 +2,7 @@ use super::super::generic::{Escape, Spec, SpecLexer, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 /// Parameters (`@p`, `@@identity`, `:p`, `$1`) as variables, quoted
 /// identifiers (`"order"`, `` `order` ``, `[order]`) left plain so the
@@ -500,6 +500,7 @@ pub static SQL: LanguageDef = LanguageDef {
     extensions: &["sql", "ddl"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("--"),
     lexer: &LEXER,
     hints: no_hints,
 };

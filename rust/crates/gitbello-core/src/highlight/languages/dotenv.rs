@@ -2,7 +2,7 @@ use super::super::generic::{lex_str_to, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{number_end, scan_while, string_end};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static DOUBLE: Str = Str {
     dollar_names: true,
@@ -140,6 +140,7 @@ pub static DOTENV: LanguageDef = LanguageDef {
         ".flaskenv",
     ],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &DotenvLexer,
     hints: no_hints,
 };

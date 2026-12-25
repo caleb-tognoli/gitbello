@@ -2,7 +2,7 @@ use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
 use super::super::scan::{scan_while, string_end};
 use super::css;
-use super::{no_hints, Language, LanguageDef};
+use super::{no_hints, Comments, Language, LanguageDef};
 
 /// HTML and XML: tag names as tags, attribute names as attributes and
 /// their values as strings (plain in XML, where they are most of a file
@@ -454,6 +454,7 @@ pub static HTML: LanguageDef = LanguageDef {
     extensions: &["html", "htm", "xhtml"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Block("<!--", "-->"),
     lexer: &MarkupLexer { html: true },
     hints: no_hints,
 };
@@ -491,6 +492,7 @@ pub static XML: LanguageDef = LanguageDef {
     ],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Block("<!--", "-->"),
     lexer: &MarkupLexer { html: false },
     hints: no_hints,
 };

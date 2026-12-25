@@ -2,7 +2,7 @@ use super::super::generic::{Spec, SpecLexer};
 use super::super::kind::TokenKind;
 use super::super::lexer::Cx;
 use super::super::scan::{ident_end, is_ident, scan_while, word_start};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static SPEC: Spec = Spec {
     keywords: &[
@@ -269,6 +269,7 @@ pub static BATCH: LanguageDef = LanguageDef {
     extensions: &["bat", "cmd"],
     file_names: &[],
     shebangs: &[],
+    comments: Comments::Line("REM"),
     lexer: &LEXER,
     hints: no_hints,
 };

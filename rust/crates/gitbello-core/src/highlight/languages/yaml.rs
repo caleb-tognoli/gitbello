@@ -2,7 +2,7 @@ use super::super::generic::{lex_str_to, Escape, Str, BACKSLASH};
 use super::super::kind::TokenKind;
 use super::super::lexer::{Cx, Lexer};
 use super::super::scan::{number_end, scan_while};
-use super::{no_hints, LanguageDef};
+use super::{no_hints, Comments, LanguageDef};
 
 static DOUBLE: Str = Str::new("\"", "\"", BACKSLASH);
 static SINGLE: Str = Str::new("'", "'", Escape::Doubled);
@@ -257,6 +257,7 @@ pub static YAML: LanguageDef = LanguageDef {
     extensions: &["yml", "yaml"],
     file_names: &[".clang-format", ".clang-tidy", ".clangd"],
     shebangs: &[],
+    comments: Comments::Line("#"),
     lexer: &YamlLexer,
     hints: no_hints,
 };
