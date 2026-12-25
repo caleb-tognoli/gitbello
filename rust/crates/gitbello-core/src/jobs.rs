@@ -288,6 +288,9 @@ pub enum JobOutput {
     FolderSize(u64),
     CleanedUp(Box<crate::runtime::CleanedUp>),
     CleanupUndone(Box<crate::runtime::CleanupUndo>),
+    /// What landing a worktree did (`Runtime::land`), and its undo.
+    Landed(Box<crate::runtime::Landed>),
+    LandUndone(Box<crate::runtime::LandUndo>),
     /// The linked worktrees whose work is finished.
     Finished(Vec<FinishedWorktree>),
     /// A discard finished; its backup can undo it.
@@ -1360,8 +1363,8 @@ fn worker(inner: &Inner) {
         let succeeded = result.is_ok();
         // A shelf swap completes without cancellation once it starts writing.
         // Deliver that committed result (including Undo) even if cancellation
-        // was requested during its final steps; a clean up's, which says what
-        // went before it stopped; and a run of commit groups' outcome,
+        // was requested during its final steps; a clean up's and a land's,
+        // which say what they did before they stopped; and a run of commit groups' outcome,
         // which says which commits landed.
         let committed_shelf = matches!(
             &result,
@@ -1371,6 +1374,8 @@ fn worker(inner: &Inner) {
                 | JobOutput::ShelfMoveUndone(_)
                 | JobOutput::CleanedUp(_)
                 | JobOutput::CleanupUndone(_)
+                | JobOutput::Landed(_)
+                | JobOutput::LandUndone(_)
                 | JobOutput::BranchRenamed(_)
                 | JobOutput::BranchRenameUndone(_)
                 | JobOutput::RemoteRenamed { .. }

@@ -86,10 +86,10 @@ func run() -> void:
 	await get_tree().process_frame
 	var branch_menu: ActionMenu = page.context_menu().submenu("Branch")
 	var chip_menu: ActionMenu = page.context_menu()
-	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Pin", "Move…", "Lock…", "Delete…"]),
-			"the chip's menu: its own items, Branch ▸, Pin, then Move, Lock and Delete")
-	expect(chip_menu.item_count == 10 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(4),
-			"Branch ▸ in a group of its own")
+	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Land…", "Pin", "Move…", "Lock…", "Delete…"]),
+			"the chip's menu: its own items, Branch ▸ and Land…, Pin, then Move, Lock and Delete")
+	expect(chip_menu.item_count == 11 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(5),
+			"Branch ▸ and Land… in a group of their own")
 	if branch_menu != null:
 		expect(&"branch.rename" in branch_menu.action_ids() and &"branch.copy_name" in branch_menu.action_ids(),
 				"with the branch's items: %s" % [branch_menu.action_ids()])

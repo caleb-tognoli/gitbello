@@ -316,6 +316,7 @@ impl GitBackend for FakeBackend {
         &self,
         _: &Path,
         _: &str,
+        _: &str,
         _: Option<&str>,
         _: &CancelToken,
     ) -> Result<MergePreview, GitError> {

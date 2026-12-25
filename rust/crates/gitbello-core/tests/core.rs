@@ -58,6 +58,7 @@ mod ignore_rules;
 mod ignore_whitespace;
 mod image_diffs;
 mod jobs;
+mod land;
 mod library;
 mod line_endings;
 mod line_history;

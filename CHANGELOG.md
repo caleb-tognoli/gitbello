@@ -13,6 +13,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - **Much less work with many worktrees open**: they share one read of the markers and of the
   merged branches instead of each reading them all.
 
+### Land a worktree
+- **Land…** in a worktree's menu merges its branch into main, or any other local branch, and
+  deletes the worktree in one step, without going to main's worktree first. Merge, squash or
+  fast-forward, and pick what goes with it: the folder, the branch, its pushed copy.
+- Files you didn't commit are named, and are shelved if you delete the folder.
+- With conflicts, or a squash to commit, it shows where the merge stopped and deletes nothing.
+- **Undo** puts main back and brings the branch back. The folder doesn't come back.
+
 ### Clean up the repository
 - **Repository → Clean up…** lists what finished work leaves behind in one window: merged
   branches with their worktree, remote branch and shelves, worktrees unused for two weeks,
@@ -154,11 +162,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   left end of its field, or with Alt+Up. It follows a branch as it moves.
 
 ### Deleting worktrees
-- Deleting a worktree that has changes can **shelve them first**, on by default: Delete worktree
-  and Delete branch get a **Shelve changes** row, and the toast's **Show shelf** opens the shelf. Untracked files are kept too, ignored ones not.
+- Deleting a worktree that has changes can **shelve them first**: Delete worktree and Delete
+  branch offer **Shelve and delete** beside **Discard and delete**, and the toast's **Show
+  shelf** opens the shelf. Untracked files are kept too, ignored ones not.
+- A worktree with commits on no branch says so, and the toast after the delete has **Keep as
+  branch** instead of a row to fill in before it.
 - Edits hidden with **Hide my edits** are shelved whenever their worktree is deleted. Before,
   it looked clean and they were lost.
-- **Shelve changes** stops the delete when the worktree has changes inside a submodule or
+- **Shelve and delete** stops when the worktree has changes inside a submodule or
   another repository, which git can't shelve, instead of losing them.
 - Deleting the worktree on screen brings back the one you were in before, not always the main one.
 

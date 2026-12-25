@@ -4,12 +4,13 @@ extends SmokeTest
 ## toggle it twice), as does a click on its name, and Space. With
 ## `--fixtures`, on a repository built for it: a squash-merged branch's row
 ## fills in as "squash-merged" and ticks itself, and its toast says
-## "Deleted worktree and branch" with both names; a detached worktree offers
-## to keep its commits on no branch as a branch (renamed here); a rebasing
-## worktree offers its branch, unticked, and says the rebase goes (those two
-## forms are cancelled: what a delete keeps is core's). A worktree with
-## changes, deleted while it shows, offers Shelve changes, ticked; the one
-## shown before it comes back, and its toast's Show shelf opens the shelf.
+## "Deleted worktree and branch" with both names; a rebasing worktree offers
+## its branch, unticked, and says the rebase goes (that form is cancelled:
+## what a delete keeps is core's). A detached worktree with changes, deleted
+## while it shows, names its commits on no branch and offers Shelve and
+## delete beside Discard and delete; the one shown before it comes back, and
+## its toast's Keep as branch makes a branch and its Show shelf opens the
+## shelf.
 
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -33,7 +34,6 @@ func run() -> void:
 			"the three linked worktrees are listed")
 	var form: FormDialog = page.ops().form()
 	await _squashed(page, session, form, main.toasts())
-	await _detached(page, session, form)
 	await _rebasing(page, session, form)
 	await _shelved(page, repo, main.toasts())
 	while main.tab_count() > 0:
@@ -105,38 +105,6 @@ func _squashed(page: RepoTab, session: RepoSession, form: FormDialog, toasts: To
 			"and names the folder, then the branch: %s" % [toasts.toast_names()])
 
 
-func _detached(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
-	expect(await _menu_for(page, session, "wt-detached"), "a detached worktree can be deleted")
-	expect(await wait_until(func() -> bool: return form.visible and form.field("keep") != null),
-			"keeping its commits is offered")
-	var keep: CheckBox = form.field("keep") as CheckBox
-	expect(keep.button_pressed, "and ticked")
-	expect(form.field("delete_branch") == null, "no branch is offered")
-	await get_tree().process_frame
-	_click(form, keep.get_global_rect().get_center())
-	expect(not keep.button_pressed, "a click unticks keeping")
-	expect("1 commit on no branch" in form.item_facts("folder"), "unticked, the folder says what goes")
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_click(form, keep.get_global_rect().get_center())
-	expect(keep.button_pressed, "another click ticks it again")
-	expect(not "1 commit on no branch" in form.item_facts("folder"), "ticked, nothing is lost")
-	var rename: LineEdit = form.field("keep_name") as LineEdit
-	await get_tree().process_frame
-	var chip: Control = rename.get_parent().get_child(rename.get_index() - 1) as Control
-	_click(form, chip.get_global_rect().get_center())
-	expect(rename.visible and not chip.visible, "a click on the name edits it")
-	expect_eq(rename.text, "wt-detached", "the new branch is named after the folder")
-	rename.text = "main"
-	rename.text_changed.emit(rename.text)
-	expect(form.get_ok_button().disabled, "a name in use is refused")
-	rename.text = "kept"
-	rename.text_changed.emit(rename.text)
-	expect(not form.get_ok_button().disabled, "a free name is fine")
-	# What the delete keeps is core's (worktrees and delete tests).
-	form.hide()
-
-
 func _rebasing(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect(await _menu_for(page, session, "wt-rebasing"), "a rebasing worktree can be deleted")
 	expect(await wait_until(func() -> bool: return form.visible and form.field("delete_branch") != null),
@@ -165,17 +133,13 @@ func _shelved(page: RepoTab, repo: String, toasts: Toasts) -> void:
 			"the new file counts as a change")
 	expect(await _menu_for(page, session, "wt-detached"), "the shown worktree can be deleted")
 	var form: FormDialog = page.ops().form()
-	expect(await wait_until(func() -> bool: return form.visible and form.field("keep") != null), "the dialog opens")
-	var shelve: CheckBox = form.field("shelve") as CheckBox
-	expect(shelve != null and shelve.button_pressed, "shelving its changes is offered, ticked")
-	if shelve == null:
-		form.hide()
-		return
-	expect_eq(form.item_facts("shelve"), PackedStringArray(["1 file"]), "with the files it keeps")
-	expect(not "1 changed file" in form.item_facts("folder"), "the folder says nothing is lost")
-	shelve.button_pressed = false
-	expect_eq(form.item_facts("shelve"), PackedStringArray(["1 file lost"]), "unticked, it says what is lost")
-	shelve.button_pressed = true
+	expect(await wait_until(func() -> bool: return form.visible and "1 commit on no branch" in form.item_facts("folder")),
+			"the folder names its commit on no branch: %s" % [form.item_facts("folder")])
+	expect("1 changed file" in form.item_facts("folder"), "and its changed file")
+	expect(form.field("delete_branch") == null, "no branch is offered")
+	expect_eq(form.get_ok_button().text, "Shelve and delete", "shelving is the main answer")
+	expect(form.alternative_button().visible and form.alternative_button().text == "Discard and delete",
+			"discarding is the other")
 	expect(form.submit(), "delete submitted")
 	expect(await wait_until(func() -> bool: return toasts.toast_names().has("wt-detached, 1 file shelved")),
 			"the toast says the file is shelved: %s" % [toasts.toast_names()])
@@ -186,6 +150,11 @@ func _shelved(page: RepoTab, repo: String, toasts: Toasts) -> void:
 	expect(await wait_until(func() -> bool:
 		return String(page.active_view().changes().selected_shelf().get("name", "")) == "Left when deleting wt-detached"),
 			"on that shelf, once the list has it")
+	expect(toasts.press_fix("Keep as branch"), "the toast stays, with Keep as branch: %s" % [toasts.fix_labels()])
+	var kept: RepoSession = page.active_view().session
+	expect(await wait_until(func() -> bool:
+		return kept.branch_refs().any(func(ref: Dictionary) -> bool: return String(ref["short_name"]) == "wt-detached")),
+			"which makes a branch named after the folder")
 
 
 ## `repo`: `main`; `squashed`, squash-merged into main, in worktree

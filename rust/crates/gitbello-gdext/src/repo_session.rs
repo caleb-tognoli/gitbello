@@ -32,7 +32,7 @@ use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, CleanupPick, DiffSlot, DiffState, DraftOp, DraftStatus,
-    FileHistoryRequest, FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry,
+    FileHistoryRequest, FileSelection, FindSlot, LandSpec, PageOf, RepoState, Runtime, StreamEntry,
     StreamFrom, StreamHost, WorktreeRemoval,
 };
 use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
@@ -2291,7 +2291,7 @@ impl RepoSession {
             force,
             shelve,
         };
-        job_id(runtime_cell::with(|rt| rt.delete_worktree(&self.key, removal, None)).flatten())
+        job_id(runtime_cell::with(|rt| rt.delete_worktree(&self.key, removal)).flatten())
     }
 
     /// The shelf the last delete of the worktree at `path` made, `{oid,
@@ -2303,31 +2303,6 @@ impl RepoSession {
             .map_or_else(VarDictionary::new, |shelf| {
                 vdict! { "oid" => &gstr(&shelf.oid), "files" => to_i64(shelf.files) }
             })
-    }
-
-    /// Removes worktree `path` like `remove_worktree`, first keeping commit
-    /// `oid` as new branch `keep`. Label `remove worktree`.
-    #[func]
-    fn remove_worktree_keeping(
-        &self,
-        path: GString,
-        force: bool,
-        shelve: bool,
-        keep: GString,
-        oid: GString,
-    ) -> i64 {
-        job_id(
-            runtime_cell::with(|rt| {
-                let removal = WorktreeRemoval {
-                    path: PathBuf::from(path.to_string()),
-                    force,
-                    shelve,
-                };
-                let keep = (keep.to_string(), oid.to_string());
-                rt.delete_worktree(&self.key, removal, Some(keep))
-            })
-            .flatten(),
-        )
     }
 
     /// What deleting linked worktree `path` loses besides its changes;
@@ -2551,6 +2526,118 @@ impl RepoSession {
     #[func]
     fn undo_cleanup(&self) -> i64 {
         job_id(runtime_cell::with(|rt| rt.undo_cleanup(&self.key)).flatten())
+    }
+
+    // --- Land -------------------------------------------------------------------
+
+    /// What landing the linked worktree at `path` starts from: `{block}`,
+    /// why it can't be landed (`not_linked`, `missing`, `detached`,
+    /// `operation`, `merged`, `no_target`), or with `block` empty
+    /// `{path, branch, target, remote, stacked, changed, locked}`: `target`
+    /// where it lands unless picked otherwise, `remote` its pushed copy
+    /// (`origin/topic`) or empty, `stacked` the branches right on it.
+    #[func]
+    fn land_info(&self, path: GString) -> VarDictionary {
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| match s.land_info(&path) {
+            Err(block) => vdict! { "block" => &gstr(block.id()) },
+            Ok(info) => {
+                let remote = info.remote.map(|r| r.short_name()).unwrap_or_default();
+                vdict! {
+                    "block" => "",
+                    "path" => &path_str(&info.worktree),
+                    "branch" => &gstr(&info.branch),
+                    "target" => &gstr(&info.target),
+                    "remote" => &gstr(&remote),
+                    "stacked" => to_i64(info.stacked),
+                    "changed" => to_i64(info.changed),
+                    "locked" => info.locked,
+                }
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Works out what landing the worktree at `path` on local branch
+    /// `target` would do: `merge_preview_ready` follows with the landing
+    /// branch's full name, and `merge_preview`'s `into` is `target`.
+    #[func]
+    fn load_land_preview(&self, path: GString, target: GString) -> i64 {
+        let (path, target) = (PathBuf::from(path.to_string()), target.to_string());
+        job_id(runtime_cell::with(|rt| rt.load_land_preview(&self.key, &path, &target)).flatten())
+    }
+
+    /// Lands the worktree at `path` on local branch `target`: merges its
+    /// branch there (`mode` as in `merge`; an empty `message` means git's),
+    /// then deletes what `parts` names: `folder` (its changes on a shelf),
+    /// `branch` (only with the folder), `remote` (its pushed copy). With
+    /// `shelve`, the local changes where the merge runs go on a shelf first
+    /// and come back after it. `landed` has the result. Label `land`.
+    #[func]
+    fn land(
+        &self,
+        path: GString,
+        target: GString,
+        mode: GString,
+        message: GString,
+        shelve: bool,
+        parts: PackedStringArray,
+    ) -> i64 {
+        let Some(mode) = MergeMode::from_id(&mode.to_string()) else {
+            return -1;
+        };
+        let has = |id: &str| parts.as_slice().iter().any(|p| *p == id);
+        let spec = LandSpec {
+            worktree: PathBuf::from(path.to_string()),
+            target: target.to_string(),
+            mode,
+            message: Some(message.to_string()),
+            shelve,
+            folder: has("folder"),
+            branch: has("branch"),
+            remote: has("remote"),
+        };
+        job_id(runtime_cell::with(|rt| rt.land(&self.key, spec)).flatten())
+    }
+
+    /// What land `job` did, once it finished: `{branch, target, site,
+    /// stopped, moved, folders, branches, remotes, failed}`: `site` the
+    /// worktree the merge ran in, `stopped` `conflict`, `squash` (staged,
+    /// to be committed) or empty, `moved` whether there is something to
+    /// undo, the rest as in `cleaned_up`. Empty for another job.
+    #[func]
+    fn landed(&self, job: i64) -> VarDictionary {
+        self.read(|s| {
+            let done = u64::try_from(job).ok().and_then(|j| s.landed(j))?;
+            let cleaned = &done.cleaned;
+            let mut failed: Array<VarDictionary> = Array::new();
+            for (name, err) in &cleaned.failed {
+                failed.push(&vdict! { "name" => &gstr(name), "error" => &error_dict(err) });
+            }
+            let folders = cleaned.folders.iter().map(|p| path_str(p));
+            let branches = cleaned.undo.branches.iter().map(|b| gstr(&b.name));
+            let remotes = cleaned.undo.remotes.iter();
+            let remotes = remotes.map(|(r, _)| gstr(&r.short_name()));
+            Some(vdict! {
+                "branch" => &gstr(&done.branch),
+                "target" => &gstr(&done.target),
+                "site" => &path_str(&done.site),
+                "stopped" => &gstr(done.stopped.map_or("", |s| s.id())),
+                "moved" => done.undo.is_some(),
+                "folders" => &folders.collect::<PackedStringArray>(),
+                "branches" => &branches.collect::<PackedStringArray>(),
+                "remotes" => &remotes.collect::<PackedStringArray>(),
+                "failed" => &failed,
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Takes back the newest land, but for the folder. Label `undo land`.
+    #[func]
+    fn undo_land(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_land(&self.key)).flatten())
     }
 
     // --- Changes view ---------------------------------------------------------

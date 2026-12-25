@@ -498,7 +498,7 @@ fn other_worktrees_are_asked_about_too() {
         ),
         case(
             "shelve and delete the worktree",
-            at(|rt, key, path| rt.delete_worktree(key, shelving(path), None)),
+            at(|rt, key, path| rt.delete_worktree(key, shelving(path))),
         ),
         case(
             "clean up",
@@ -711,7 +711,7 @@ fn text_typed_while_an_operation_runs_is_kept() {
         force: false,
         ..shelving(wt.clone())
     };
-    let job = rt.delete_worktree(&key, removal, None);
+    let job = rt.delete_worktree(&key, removal);
     type_in(&mut rt, &there, "a.txt");
     assert!(finish(&mut rt, &key, job).is_some(), "locked");
     rt.refresh(&there, RefreshSet::all());
@@ -728,7 +728,7 @@ fn text_typed_while_an_operation_runs_is_kept() {
     assert_eq!(badge.map(|b| b.changed), Some(1));
     rt.close(&there);
     ok(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(wt.clone()), None)
+        rt.delete_worktree(&key, shelving(wt.clone()))
     });
     let shelf = rt.deleted_worktree_shelf(&wt).expect("shelved");
     let shelved = repo.git(&["show", &format!("{}:a.txt", shelf.oid)]);

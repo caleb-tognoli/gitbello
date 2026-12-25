@@ -505,26 +505,11 @@ func browse_folder(key: String) -> void:
 ## busy: true}` is a spinner while a check runs). A `fixed` row is always ticked
 ## (what the form is about); others are field `key`. `indent` puts the row
 ## under the one above (a part of it). Clicking anywhere on it toggles it.
-## `rename_key` (unless "") makes the chip a name the user can change:
-## clicking it turns it into a line, field `rename_key`. `lead` (unless "")
-## comes before the icon: what the row does when it is not a delete ("Keep
-## as"). `code` (unless "") is a file's status code (`M`, `A`, `D`, `R`, …):
+## `code` (unless "") is a file's status code (`M`, `A`, `D`, `R`, …):
 ## the icon takes that status's colour, as in the file lists.
 func add_item(key: String, icon: StringName, text: String, value: bool = true, fixed: bool = false,
-		facts: Array = [], indent: bool = false, tooltip: String = "", rename_key: String = "",
-		lead: String = "", code: String = "") -> CheckBox:
-	var row: HBoxContainer = _item_row(key, icon, text, value, fixed, facts, indent, tooltip, rename_key, lead,
-			code)
-	_add_label("")
-	_box.add_child(row)
-	return row.get_meta(&"check") as CheckBox
-
-
-## A row like `add_item`'s for something the form also does ("Shelve
-## changes"): its text reads as a label, not as a name in a chip.
-func add_option(key: String, icon: StringName, text: String, value: bool = true, facts: Array = [],
-		indent: bool = false, tooltip: String = "") -> CheckBox:
-	var row: HBoxContainer = _item_row(key, icon, text, value, false, facts, indent, tooltip, "", "", "", false)
+		facts: Array = [], indent: bool = false, tooltip: String = "", code: String = "") -> CheckBox:
+	var row: HBoxContainer = _item_row(key, icon, text, value, fixed, facts, indent, tooltip, code)
 	_add_label("")
 	_box.add_child(row)
 	return row.get_meta(&"check") as CheckBox
@@ -607,7 +592,7 @@ func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 		var key: String = String(item.get("key", ""))
 		rows.add_child(_item_row(key, StringName(item.get("icon", &"")), String(item["text"]),
 				bool(item.get("value", true)), key.is_empty(), item.get("facts", []), false,
-				String(item.get("tooltip", "")), "", "", String(item.get("code", ""))))
+				String(item.get("tooltip", "")), String(item.get("code", ""))))
 		if bool(item.get("plain", false)):
 			(rows.get_child(-1).get_meta(&"check") as CheckBox).visible = false
 	var scroll: ScrollContainer = add_list("items", "", rows)
@@ -674,8 +659,7 @@ func _collect_item_icon_colors(node: Node, out: Array[Color]) -> void:
 
 
 func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: bool,
-		facts: Array, indent: bool, tooltip: String, rename_key: String = "", lead: String = "",
-		code: String = "", chip_shown: bool = true) -> HBoxContainer:
+		facts: Array, indent: bool, tooltip: String, code: String = "") -> HBoxContainer:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.tooltip_text = tooltip
 	var check: CheckBox = CheckBox.new()
@@ -689,10 +673,6 @@ func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: 
 	if indent:
 		row.add_child(_check_gap())
 	row.add_child(check)
-	if not lead.is_empty():
-		var lead_label: Label = Label.new()
-		lead_label.text = lead
-		row.add_child(lead_label)
 	var icon_rect: TextureRect = _icon(icon)
 	if FileRowPainter.CODE_COLORS.has(code):
 		icon_rect.modulate = get_theme_color(FileRowPainter.CODE_COLORS[code], FileRowPainter.THEME_TYPE)
@@ -700,8 +680,6 @@ func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: 
 	row.set_meta(&"icon", icon_rect)
 	var chip: PanelContainer = PanelContainer.new()
 	chip.theme_type_variation = &"RefChip"
-	if not chip_shown:
-		chip.add_theme_stylebox_override(&"panel", StyleBoxEmpty.new())
 	chip.mouse_filter = Control.MOUSE_FILTER_PASS
 	var chip_row: HBoxContainer = HBoxContainer.new()
 	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -709,11 +687,7 @@ func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: 
 	var name_label: Label = Label.new()
 	name_label.text = text
 	chip_row.add_child(name_label)
-	if not rename_key.is_empty():
-		chip_row.add_child(_icon(&"Rename", &"DimLabel"))
 	row.add_child(chip)
-	if not rename_key.is_empty():
-		_add_rename(row, chip, name_label, rename_key)
 	var spacer: Control = Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.custom_minimum_size.x = float(get_theme_constant(&"separation", THEME_TYPE) * 2)
@@ -779,31 +753,6 @@ func _show_facts(facts_box: HBoxContainer, facts: Array) -> void:
 	for fact: Dictionary in facts:
 		_add_fact(facts_box, String(fact["text"]), StringName(fact.get("tone", &"")), String(fact.get("tip", "")),
 				StringName(fact.get("icon", &"")), bool(fact.get("busy", false)))
-
-
-## A chip whose name turns into line `key` when clicked (see `add_item`).
-func _add_rename(row: HBoxContainer, chip: PanelContainer, name_label: Label, key: String) -> void:
-	var line: LineEdit = LineEdit.new()
-	line.text = name_label.text
-	line.hide()
-	line.expand_to_text_length = true
-	row.add_child(line)
-	chip.mouse_default_cursor_shape = Control.CURSOR_IBEAM
-	chip.tooltip_text = tr("Rename")
-	chip.gui_input.connect(func(event: InputEvent) -> void:
-		var click: InputEventMouseButton = event as InputEventMouseButton
-		if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
-			chip.hide()
-			line.show()
-			line.grab_focus()
-			line.select_all()
-			chip.accept_event())
-	line.text_changed.connect(func(text: String) -> void:
-		name_label.text = text
-		_on_line_changed(text, line))
-	line.text_submitted.connect(func(_text: String) -> void: submit())
-	_fields[key] = line
-	_ref_names.append(key)
 
 
 ## A dim line with `icon`: what else happens ("Switches to main").

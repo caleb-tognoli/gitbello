@@ -132,6 +132,11 @@ func _draw() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	# Space, where the chips take the focus themselves (Land).
+	if has_focus() and event.is_action_pressed(&"ui_select"):
+		accept_event()
+		pressed.emit()
+		return
 	var click: InputEventMouseButton = event as InputEventMouseButton
 	if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
 		accept_event()

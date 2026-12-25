@@ -454,7 +454,9 @@ func _add_actions(panel: PanelContainer, actions: Array[Dictionary], parent: Con
 		button.text = tr(String(action["label"]))
 		button.theme_type_variation = &"ToastActionButton"
 		button.add_to_group(ACTION_GROUP)
-		button.pressed.connect(_run_action.bind(action["run"], panel))
+		# One with `stay` leaves the toast, for what else it offers.
+		var run: Callable = action["run"]
+		button.pressed.connect(run if bool(action.get("stay", false)) else _run_action.bind(run, panel))
 		row.add_child(button)
 	if parent != null:
 		row.alignment = BoxContainer.ALIGNMENT_END

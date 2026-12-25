@@ -1,7 +1,7 @@
 //! Which file-level undo is the newest: Edit → Undo (Ctrl+Z) takes
 //! back the latest of a discard, an ignore rule, a shelf discard, a
 //! conflict choice, a save of an edited file, a replace in Search, a deleted
-//! commit group and a clean up. Each kind keeps its own stack in the
+//! commit group, a clean up and a landed worktree. Each kind keeps its own stack in the
 //! repository's state; this records the order the entries were pushed in, and the job whose
 //! result pushed each one (a toast's Undo closes once its entry is gone).
 
@@ -23,10 +23,12 @@ pub enum UndoKind {
     HostCopy,
     /// Branches, remote branches and shelves deleted by Clean up.
     Cleanup,
+    /// A worktree landed: the merge and what was deleted after it.
+    Land,
 }
 
 impl UndoKind {
-    pub const ALL: [UndoKind; 9] = [
+    pub const ALL: [UndoKind; 10] = [
         UndoKind::Discard,
         UndoKind::IgnoreRule,
         UndoKind::ShelfDiscard,
@@ -36,6 +38,7 @@ impl UndoKind {
         UndoKind::DeleteGroup,
         UndoKind::HostCopy,
         UndoKind::Cleanup,
+        UndoKind::Land,
     ];
 
     /// The id GDScript maps to the kind's action.
@@ -50,6 +53,7 @@ impl UndoKind {
             UndoKind::DeleteGroup => "delete_group",
             UndoKind::HostCopy => "host_copy",
             UndoKind::Cleanup => "cleanup",
+            UndoKind::Land => "land",
         }
     }
 
@@ -64,6 +68,7 @@ impl UndoKind {
             UndoKind::DeleteGroup => 6,
             UndoKind::HostCopy => 7,
             UndoKind::Cleanup => 8,
+            UndoKind::Land => 9,
         }
     }
 }

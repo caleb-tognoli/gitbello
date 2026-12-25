@@ -62,8 +62,8 @@ fn assert_shelved(
     );
 }
 
-/// Alone, with its branch (and the branch's undo), detached with its commits
-/// kept as a branch, and without changes.
+/// Alone, with its branch (and the branch's undo), detached and without
+/// changes.
 #[test]
 fn shelves_a_worktrees_changes_before_deleting_it() {
     let repo = TestRepo::init();
@@ -78,7 +78,7 @@ fn shelves_a_worktrees_changes_before_deleting_it() {
     // Case: the worktree alone; its branch stays.
     dirty(&repo, &alone, "alone");
     ok(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&alone), None)
+        rt.delete_worktree(&key, shelving(&alone))
     });
     assert!(!alone.exists(), "alone");
     assert_shelved(&rt, &key, &repo, &alone, "alone", "alone");
@@ -99,17 +99,16 @@ fn shelves_a_worktrees_changes_before_deleting_it() {
     assert!(rt.repo(&key).unwrap().branch("whole").is_some(), "undone");
     assert_eq!(shelves(&rt, &key).len(), 2, "undone: the shelf stays");
 
-    // Case: detached, its commit kept as a branch: the shelf goes there.
+    // Case: detached: the shelf is of no branch.
     dirty(&repo, &detached, "detached");
-    let head = repo.git(&["rev-parse", "main"]);
     ok(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&detached), Some(("rescued".into(), head)))
+        rt.delete_worktree(&key, shelving(&detached))
     });
-    assert_shelved(&rt, &key, &repo, &detached, "rescued", "detached");
+    assert_shelved(&rt, &key, &repo, &detached, "HEAD", "detached");
 
     // Case: nothing to shelve.
     ok(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&clean), None)
+        rt.delete_worktree(&key, shelving(&clean))
     });
     assert!(!clean.exists(), "clean");
     assert_eq!(rt.deleted_worktree_shelf(&clean), None, "clean");
@@ -143,20 +142,14 @@ fn a_delete_keeps_the_edits_git_passes_over() {
     hide(&plain);
     fs::write(plain.join("new.txt"), "new\n").unwrap();
     let clean = WorktreeRemoval::new(plain.clone(), false);
-    outcome(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, clean.clone(), None)
-    })
-    .expect("not clean");
+    outcome(&mut rt, &key, |rt| rt.delete_worktree(&key, clean.clone())).expect("not clean");
     assert_eq!(git_in(&plain, &["ls-files", "-v"]), "S a.txt", "refused");
     assert!(shelves(&rt, &key).is_empty(), "refused");
 
     // Case: locked, so refused after the shelf was made: hidden again.
     fs::remove_file(plain.join("new.txt")).unwrap();
     repo.git(&["worktree", "lock", &path_arg(&plain)]);
-    outcome(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, clean.clone(), None)
-    })
-    .expect("locked");
+    outcome(&mut rt, &key, |rt| rt.delete_worktree(&key, clean.clone())).expect("locked");
     assert_eq!(git_in(&plain, &["ls-files", "-v"]), "S a.txt", "locked");
     assert_eq!(
         fs::read_to_string(plain.join("a.txt")).unwrap(),
@@ -167,7 +160,7 @@ fn a_delete_keeps_the_edits_git_passes_over() {
     repo.git(&["worktree", "unlock", &path_arg(&plain)]);
 
     // Case: a worktree that looks clean: its hidden edit is shelved.
-    ok(&mut rt, &key, |rt| rt.delete_worktree(&key, clean, None));
+    ok(&mut rt, &key, |rt| rt.delete_worktree(&key, clean));
     assert!(!plain.exists(), "clean");
     let kept = rt.deleted_worktree_shelf(&plain).expect("a shelf");
     assert_eq!(kept.files, 1, "clean");
@@ -178,7 +171,7 @@ fn a_delete_keeps_the_edits_git_passes_over() {
     hide(&both);
     fs::write(both.join("new.txt"), "new\n").unwrap();
     ok(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&both), None)
+        rt.delete_worktree(&key, shelving(&both))
     });
     let kept = rt.deleted_worktree_shelf(&both).expect("a shelf");
     assert_eq!(kept.files, 2, "both");
@@ -193,7 +186,7 @@ fn a_delete_keeps_the_edits_git_passes_over() {
     git_in(&nested.join("inner"), &["add", "."]);
     git_in(&nested.join("inner"), &["commit", "--quiet", "-m", "inner"]);
     let err = outcome(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&nested), None)
+        rt.delete_worktree(&key, shelving(&nested))
     })
     .expect("a repository can't be shelved");
     assert!(err.stderr.contains("'inner'"), "nested: {err}");
@@ -230,7 +223,7 @@ fn a_stopped_delete_keeps_the_changes() {
     let before = fs::read_to_string(conflicted.join("a.txt")).unwrap();
     assert!(before.contains("<<<<<<<"), "conflicts: {before}");
     outcome(&mut rt, &key, |rt| {
-        rt.delete_worktree(&key, shelving(&conflicted), None)
+        rt.delete_worktree(&key, shelving(&conflicted))
     })
     .expect("conflicts can't be shelved");
     assert_eq!(
@@ -251,7 +244,7 @@ fn a_stopped_delete_keeps_the_changes() {
         force: false,
         ..shelving(&refused)
     };
-    outcome(&mut rt, &key, |rt| rt.delete_worktree(&key, removal, None)).expect("locked");
+    outcome(&mut rt, &key, |rt| rt.delete_worktree(&key, removal)).expect("locked");
     let status = git_in(&refused, &["status", "--porcelain"]).unwrap();
     assert_eq!(
         status.stdout_text().trim_end(),
@@ -270,7 +263,7 @@ fn a_stopped_delete_keeps_the_changes() {
         // Case: a program runs from the folder: stopped before the shelf.
         let mut child = support::run_from(&refused);
         let err = outcome(&mut rt, &key, |rt| {
-            rt.delete_worktree(&key, shelving(&refused), None)
+            rt.delete_worktree(&key, shelving(&refused))
         })
         .expect("in use");
         assert_eq!(err.kind, GitErrorKind::InUse, "in use: {err}");
@@ -293,14 +286,14 @@ fn a_stopped_delete_keeps_the_changes() {
             .open(left.join("sub").join("held.txt"))
             .unwrap();
         let err = outcome(&mut rt, &key, |rt| {
-            rt.delete_worktree(&key, shelving(&left), None)
+            rt.delete_worktree(&key, shelving(&left))
         })
         .expect("left");
         assert_eq!(err.kind, GitErrorKind::FolderLeft, "left: {err}");
         assert_shelved(&rt, &key, &repo, &left, "left", "left");
         drop(held);
         ok(&mut rt, &key, |rt| {
-            rt.delete_worktree(&key, shelving(&left), None)
+            rt.delete_worktree(&key, shelving(&left))
         });
         assert!(!left.exists(), "left: finished");
         assert_shelved(&rt, &key, &repo, &left, "left", "left");

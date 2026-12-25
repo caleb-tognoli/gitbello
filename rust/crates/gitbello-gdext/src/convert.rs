@@ -1380,9 +1380,10 @@ fn preview_conflicts(conflicts: &[PreviewConflict]) -> Array<VarDictionary> {
     out
 }
 
-/// `{target, oid, up_to_date, can_ff, commit_count, commits, file_count,
-/// conflicts, overlap, message, can_rebase, own_count, own_commits,
-/// own_merges, own_pushed}`: `commits` and `own_commits` (HEAD's own, what
+/// `{target, into, oid, up_to_date, can_ff, commit_count, commits,
+/// file_count, conflicts, overlap, message, can_rebase, own_count,
+/// own_commits, own_merges, own_pushed}`: `into` is the branch a land
+/// merges into (empty for HEAD), `commits` and `own_commits` (HEAD's own, what
 /// a rebase replays) are `{oid, subject, author, email, time}` (the first
 /// 50), `conflicts` `{path, kind}` with git's conflict type, `overlap` the
 /// local changes the merge touches.
@@ -1390,6 +1391,7 @@ pub fn merge_preview(preview: &MergePreview) -> VarDictionary {
     let overlap: PackedStringArray = preview.overlap.iter().map(|p| path_str(p)).collect();
     vdict! {
         "target" => &gstr(&preview.target),
+        "into" => &gstr(&preview.into),
         "oid" => &gstr(&preview.oid),
         "up_to_date" => preview.up_to_date,
         "can_ff" => preview.can_ff,

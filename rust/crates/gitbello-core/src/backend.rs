@@ -910,13 +910,15 @@ pub trait GitBackend: Send + Sync {
         Err(unsupported("local commits"))
     }
 
-    /// What merging `target` (a full ref name or a commit) into HEAD would
-    /// do, without touching the working tree. `branch` is the current branch
-    /// (for the default message); the overlap with local changes is left empty.
+    /// What merging `target` (a full ref name or a commit) into `into`
+    /// (`HEAD` or a full ref name) would do, without touching the working
+    /// tree. `branch` is the branch merged into (for the default message);
+    /// the overlap with local changes is left empty.
     fn merge_preview(
         &self,
         toplevel: &Path,
         target: &str,
+        into: &str,
         branch: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<MergePreview, GitError>;
@@ -4170,10 +4172,11 @@ impl GitBackend for CliBackend {
         &self,
         toplevel: &Path,
         target: &str,
+        into: &str,
         branch: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<MergePreview, GitError> {
-        self.merge_preview_impl(toplevel, target, branch, cancel)
+        self.merge_preview_impl(toplevel, target, into, branch, cancel)
     }
 
     fn merge(

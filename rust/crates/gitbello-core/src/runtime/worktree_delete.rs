@@ -67,16 +67,8 @@ impl Runtime {
     }
 
     /// Removes a worktree as [`WorktreeOp::Remove`] does, shelving its
-    /// changes first when `removal` says so. `keep` (`(name, oid)`) first
-    /// keeps commit `oid` as new branch `name` (unless it already is: trying
-    /// again after a failure). Label `remove worktree`.
-    pub fn delete_worktree(
-        &self,
-        key: &Path,
-        removal: WorktreeRemoval,
-        keep: Option<(String, String)>,
-    ) -> Option<JobId> {
-        let toplevel = self.toplevel_of(key)?;
+    /// changes first when `removal` says so. Label `remove worktree`.
+    pub fn delete_worktree(&self, key: &Path, removal: WorktreeRemoval) -> Option<JobId> {
         self.repos.get(key).filter(|s| s.is_ready())?;
         self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![removal.path.clone()]))?;
         let removals = self.removals();
@@ -85,36 +77,21 @@ impl Runtime {
         let job = JobSpec::write(key, REMOVE_WORKTREE_JOB_LABEL, refresh, move |ctx| {
             let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
             ctx.about(crate::ops::worktree_object(&removal.path));
-            let kept = keep.as_ref().map(|(name, _)| name.as_str());
-            if let Some((name, oid)) = &keep {
-                let full = format!("refs/heads/{name}");
-                if backend.resolve(&toplevel, &full, cancel)?.as_deref() != Some(oid.as_str()) {
-                    let create = RefOp::CreateBranch {
-                        name: name.clone(),
-                        start: oid.clone(),
-                        checkout: false,
-                    };
-                    backend.ref_op(&toplevel, &create, cancel)?;
-                }
-            }
-            remove_shelving(backend, repo, &removal, kept, &removals, cancel)
-                .map(|()| JobOutput::Done)
+            remove_shelving(backend, repo, &removal, &removals, cancel).map(|()| JobOutput::Done)
         });
         Some(self.submit_releasing(gone, job))
     }
 }
 
 /// Removes `removal`'s worktree ([`remove_worktree`]), with its changes on
-/// an automatic shelf first when it says so: on its branch, else `kept` (the
-/// branch its commits are kept as), else the branch an operation there
-/// started from. Edits hidden there are shelved whatever it says, since no
-/// status counts them. A folder in use stops it before anything is shelved;
-/// when git refuses the removal, the changes go back.
+/// an automatic shelf first when it says so: on its branch, else the branch
+/// an operation there started from. Edits hidden there are shelved whatever
+/// it says, since no status counts them. A folder in use stops it before
+/// anything is shelved; when git refuses the removal, the changes go back.
 pub(super) fn remove_shelving(
     backend: &dyn GitBackend,
     repo: &Path,
     removal: &WorktreeRemoval,
-    kept: Option<&str>,
     removals: &Removals,
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
@@ -133,7 +110,7 @@ pub(super) fn remove_shelving(
     lock(&removals.shelves).remove(&key);
     let hidden = hidden_edits(backend, removal, cancel)?;
     let shelf = if *shelve || !hidden.is_empty() {
-        let shelved = shelve_worktree(backend, repo, path, *shelve, &hidden, kept, cancel);
+        let shelved = shelve_worktree(backend, repo, path, *shelve, &hidden, cancel);
         if shelved.is_err() {
             hide_again(backend, path, &hidden);
         }
@@ -200,7 +177,6 @@ fn shelve_worktree(
     path: &Path,
     all: bool,
     hidden: &[PathBuf],
-    kept: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<Option<DeletedWorktreeShelf>, GitError> {
     backend.set_edits_hidden(path, hidden, false, cancel)?;
@@ -247,7 +223,7 @@ fn shelve_worktree(
         .iter()
         .find(|wt| normalize(&wt.path) == key)
         .and_then(|wt| wt.branch_name().map(str::to_owned));
-    let branch = match checked_out.or_else(|| kept.map(str::to_owned)) {
+    let branch = match checked_out {
         Some(branch) => Some(branch),
         None => backend
             .operation_details(path, cancel)?

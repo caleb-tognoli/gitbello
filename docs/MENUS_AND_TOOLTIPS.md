@@ -54,7 +54,7 @@ File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close ta
 Edit       Copy, Select all | Undo | Find, Next / Previous match
 View       Back, Forward | Activity, Git log | Command palette
 Repository Fetch, Fast-forward ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Clean up…, Refresh
-Worktree   New…, Setup… | Sync ▸, Stack ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Delete…
+Worktree   New…, Setup… | Sync ▸, Stack ▸, Land… | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
 Commit     Commit, Amend…, Undo last | Cherry-pick…, Revert…, Reset to here…, Check out… | New tag… | Copy hash
 Help       Shortcuts…, What's new, Report an issue, Open config folder | About
@@ -66,7 +66,7 @@ Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 
 ## Undo
 
-- **Edit → Undo** (`edit.undo`, Ctrl+Z) runs the newest file-level undo in the active view: a discard (including Restore line endings and restores from Compare or File history), an ignore rule, a shelf discard, a conflict choice, a clean up ([CLEANUP.md](CLEANUP.md)), or what was chosen for a file opened from an SSH host ([SSH.md](SSH.md#opening-files-in-apps)). Core tracks which is newest (`undo_order.rs`, `RepoState::newest_undo`), with the job whose result pushed each entry; each stack stays the source of truth, and entries a stack drops on its own are skipped. The item is labelled with what it takes back ("Undo discard"). The four undos have no Ctrl+Z of their own and show it while they are the newest.
+- **Edit → Undo** (`edit.undo`, Ctrl+Z) runs the newest file-level undo in the active view: a discard (including Restore line endings and restores from Compare or File history), an ignore rule, a shelf discard, a conflict choice, a clean up ([CLEANUP.md](CLEANUP.md)), a landed worktree ([UX.md](UX.md#land)), or what was chosen for a file opened from an SSH host ([SSH.md](SSH.md#opening-files-in-apps)). Core tracks which is newest (`undo_order.rs`, `RepoState::newest_undo`), with the job whose result pushed each entry; each stack stays the source of truth, and entries a stack drops on its own are skipped. The item is labelled with what it takes back ("Undo discard"). The four undos have no Ctrl+Z of their own and show it while they are the newest.
 - **Undo last commit** stays its own item (the undo strip) and never runs on Ctrl+Z.
 - A toast's Undo closes the toast as soon as its entry is gone: taken back by Edit → Undo or any other path, or dropped by its stack (`RepoState::undo_live(job)`, checked by `Feedback` whenever that repository's jobs start or end).
 

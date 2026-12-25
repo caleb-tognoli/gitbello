@@ -3,14 +3,14 @@ extends Node
 ## step: a squash-merged branch while it is checked (with a 3x crop of the
 ## loading spinner) and once it is (ticked, with its remote branch), an
 ## unmerged branch (unticked) and a click right on its check box, a detached
-## worktree's commits kept as a renamed branch (and unticked: what is lost),
+## worktree's commits on no branch and the toast that keeps them as a branch,
 ## a rebasing worktree, Delete branch on the squash-merged branch, and the
 ## light theme (checking, with a crop, then checked); then a worktree with
-## changes, dark and light: Shelve changes ticked and not, in Delete worktree
-## and Delete branch, the toast after the delete (2x crop) and the shelf its
+## changes, dark and light: Discard and delete and Shelve and delete in Delete
+## branch and Delete worktree, the toast after the delete (2x crop) and the shelf its
 ## Show shelf opens; then a worktree with nothing but unsaved typing, dark and
 ## light: the question, and Delete worktree and Delete branch after Save, with
-## the saved files on their Shelve changes row (both cancelled). Each shot's
+## the saved files on the folder's row (both cancelled). Each shot's
 ## line in the log says what the dialog's rows show.
 ## Builds its own repository (with a bare remote) in `--work` and deletes a
 ## worktree there: an empty throwaway folder only, with `GITBELLO_CONFIG`
@@ -76,27 +76,16 @@ func _run() -> void:
 	await _shot_window(form, "unmerged-box-clicked")
 	form.hide()
 
-	# A detached worktree: keep its commits as a branch, renamed.
+	# A detached worktree: its commits on no branch, kept from the toast.
 	await _open_delete("wt-detached")
-	await _until(func() -> bool: return form.field("keep") != null, 10.0)
+	await _until(func() -> bool: return "1 commit on no branch" in form.item_facts("folder"), 10.0)
 	await _shot_window(form, "detached")
-	var keep: CheckBox = form.field("keep") as CheckBox
-	_click(form, keep.get_global_rect().get_center())
-	await _shot_window(form, "detached-unticked")
-	_click(form, keep.get_global_rect().get_center())
-	await _frames(4)
-	var rename_line: LineEdit = form.field("keep_name") as LineEdit
-	var chip: Control = rename_line.get_parent().get_child(rename_line.get_index() - 1) as Control
-	_click(form, chip.get_global_rect().get_center())
-	await _frames(4)
-	var rename: LineEdit = rename_line
-	rename.clear()
-	for ch: String in "spike/kept":
-		rename.insert_text_at_caret(ch)
-	rename.text_changed.emit(rename.text)
-	await _shot_window(form, "detached-renamed")
 	form.submit()
-	await _until(func() -> bool: return _session().worktrees().size() == 6 and _has_branch("spike/kept"), 30.0)
+	await _until(func() -> bool: return "Keep as branch" in _main.toasts().fix_labels())
+	await _frames(30)
+	await _toast_shots("detached-toast")
+	_main.toasts().press_fix("Keep as branch")
+	await _until(func() -> bool: return _has_branch("wt-detached"))
 	await _frames(20)
 	await _shot("detached-kept", "branches: %s" % [_branches()])
 
@@ -145,27 +134,29 @@ func _shelving(prefix: String, folder: String, branch: String) -> void:
 	form.hide()
 	await _open_delete(folder)
 	await _until(func() -> bool: return not "Checking…" in form.item_facts("delete_branch"), 10.0)
-	(form.field("shelve") as CheckBox).button_pressed = false
-	await _shot_window(form, prefix + "shelve-unticked")
-	(form.field("shelve") as CheckBox).button_pressed = true
 	await _shot_window(form, prefix + "shelve")
 	_main.toasts().close_all()
 	form.submit()
 	await _until(func() -> bool: return "Show shelf" in _main.toasts().fix_labels())
 	await _frames(30)
-	await _shot(prefix + "shelved-toast", "%s · %s" % [_main.toasts().toast_names(), _main.toasts().fix_labels()])
-	var image: Image = root.get_texture().get_image()
-	var size: Vector2i = image.get_size()
-	var part: Image = image.get_region(Rect2i(size.x - 520, size.y - 220, 520, 220))
-	part.resize(1040, 440, Image.INTERPOLATE_NEAREST)
-	_step += 1
-	part.save_png(_out.path_join("%02d-%sshelved-toast-crop.png" % [_step, prefix]))
+	await _toast_shots(prefix + "shelved-toast")
 	_main.toasts().press_fix("Show shelf")
 	var changes: ChangesView = _page.active_view().changes()
 	await _until(func() -> bool: return changes.diff_view().row_count() > 0, 10.0)
 	await _shot(prefix + "shelf-shown", "%s · %s, %d diff rows" % [changes.selected_shelf().get("name", ""),
 			changes.selected_shelf_file(), changes.diff_view().row_count()])
 	_page.active_view().show_view(WorktreeView.View.HISTORY)
+
+
+## The window with its toast, and the toast 2x.
+func _toast_shots(step: String) -> void:
+	await _shot(step, "%s · %s" % [_main.toasts().toast_names(), _main.toasts().fix_labels()])
+	var image: Image = root.get_texture().get_image()
+	var size: Vector2i = image.get_size()
+	var part: Image = image.get_region(Rect2i(size.x - 520, size.y - 220, 520, 220))
+	part.resize(1040, 440, Image.INTERPOLATE_NEAREST)
+	_step += 1
+	part.save_png(_out.path_join("%02d-%s-crop.png" % [_step, step]))
 
 
 ## Deleting `wt-squashed`, without changes but for what is typed there: the
@@ -337,13 +328,12 @@ func _has_branch(branch: String) -> bool:
 ## What the dialog's rows show: each field's tick and facts.
 func _rows(form: FormDialog) -> String:
 	var parts: PackedStringArray = PackedStringArray()
-	for key: String in ["folder", "branch", "shelve", "delete_branch", "remote", "keep", "wt0", "shelve0", "wt1", "shelve1",
-			"wt2", "shelve2"]:
+	for key: String in ["folder", "branch", "delete_branch", "remote"]:
 		var check: CheckBox = form.field(key) as CheckBox
 		if check != null and check.is_visible_in_tree():
 			parts.append("%s %s %s %s" % [key, "[x]" if check.button_pressed else "[ ]",
 					check.accessibility_name, form.item_facts(key)])
-	return " | ".join(parts)
+	return "%s · %s" % [" | ".join(parts), form.button_texts()]
 
 
 func _shot(step: String, note: String) -> void:

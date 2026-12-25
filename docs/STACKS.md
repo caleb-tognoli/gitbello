@@ -172,6 +172,14 @@ reason; up-to-date and merged ones silently.
   · feat-d skipped: behind, pull first · feat-a not force-pushed".
 - Greyed "Nothing to push", or "No remote (Repository → Remotes…)".
 
+## Landing a stacked branch
+
+**Land…** on a stacked branch's worktree starts on the branch below it, or on
+the stack's base for the bottom one. With branches stacked on it ("1 stacked on
+it"), its folder and branch are kept unless turned on
+([UX.md](UX.md#land)). Once the bottom branch landed, the merged strip offers
+Restack as after any merge.
+
 ## Merge dialog: Move branches above
 
 Rebasing the bottom branch of a stack (its parent is the base) onto the base

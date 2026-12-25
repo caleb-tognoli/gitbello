@@ -49,6 +49,8 @@ const VERBS: Dictionary[String, String] = {
 	"new task": "Creating the worktree",
 	"clean up": "Cleaning up",
 	"undo clean up": "Restoring",
+	"land": "Landing",
+	"undo land": "Restoring",
 	"add worktree": "Adding the worktree",
 	"remove worktree": "Removing the worktree",
 }

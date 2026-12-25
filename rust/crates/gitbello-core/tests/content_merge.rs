@@ -209,22 +209,14 @@ fn rebasing_and_detached_worktrees_tell_the_delete_dialog() {
     assert_eq!(info.branch.as_deref(), Some("topic"), "rebasing");
     assert_eq!(info.unreferenced, 0, "rebasing");
 
-    // Case: detached, kept as a branch.
+    // Case: detached; its commit can still be made a branch afterwards.
     let info = worktree_info(&mut rt, &key, &wt);
     assert_eq!(info.unreferenced, 1, "detached");
     assert_eq!(info.operation, None, "detached");
     assert_eq!(info.branch, None, "detached");
     assert_eq!(info.head.as_deref(), Some(head.as_str()), "detached");
-    let job = rt.delete_worktree(
-        &key,
-        WorktreeRemoval::new(wt.clone(), false),
-        Some(("rescued".into(), head.clone())),
-    );
+    let job = rt.delete_worktree(&key, WorktreeRemoval::new(wt.clone(), false));
     succeed(&mut rt, &key, job);
     assert!(!wt.exists(), "detached: removed");
-    assert_eq!(
-        repo.git(&["rev-parse", "refs/heads/rescued"]),
-        head,
-        "detached: kept"
-    );
+    repo.git(&["branch", "rescued", &head]);
 }

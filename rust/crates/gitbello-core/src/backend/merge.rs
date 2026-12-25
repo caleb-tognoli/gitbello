@@ -145,11 +145,12 @@ impl CliBackend {
         &self,
         toplevel: &Path,
         target: &str,
+        into: &str,
         branch: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<MergePreview, GitError> {
         use super::GitBackend;
-        let head = self.resolve(toplevel, "HEAD", cancel)?.ok_or_else(|| {
+        let head = self.resolve(toplevel, into, cancel)?.ok_or_else(|| {
             GitError::new(
                 "merge",
                 GitErrorKind::Other,
@@ -198,16 +199,17 @@ impl CliBackend {
             .collect();
         preview.conflicts = tree.conflicts;
         if !preview.can_ff {
-            self.read_own_commits(toplevel, &head, &oid, &mut preview, cancel)?;
+            self.read_own_commits(toplevel, into, &head, &oid, &mut preview, cancel)?;
         }
         Ok(preview)
     }
 
-    /// What a rebase of HEAD onto `oid` would replay: HEAD's own commits,
-    /// its merges among them and those already on its upstream.
+    /// What a rebase of `into` (at `head`) onto `oid` would replay: its own
+    /// commits, its merges among them and those already on its upstream.
     fn read_own_commits(
         &self,
         toplevel: &Path,
+        into: &str,
         head: &str,
         oid: &str,
         preview: &mut MergePreview,
@@ -235,7 +237,7 @@ impl CliBackend {
         // Own commits the upstream has: those under where HEAD and the
         // upstream meet.
         let upstream = self
-            .resolve(toplevel, "HEAD@{upstream}", cancel)
+            .resolve(toplevel, &format!("{into}@{{upstream}}"), cancel)
             .ok()
             .flatten();
         if let Some(upstream) = upstream {

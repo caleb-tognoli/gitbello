@@ -24,12 +24,14 @@ signal worktree_close_requested(path: String)
 ## view, or calls `show_missing`.
 signal worktree_missing(path: String)
 ## The user confirmed deleting a worktree (see `RepoOps.delete_requested`).
-signal worktree_delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary,
+signal worktree_delete_requested(path: String, force: bool, branch: String, remote: String, loose: Dictionary,
 		shelve: bool)
 ## Show shelf `oid` in the worktree on screen (every worktree lists it).
 signal worktree_shelf_requested(oid: String)
 ## The user asked to move a worktree (see `RepoOps.move_requested`).
 signal worktree_move_requested(from: String, to: String, undo: bool)
+## Land a worktree as `spec` says (see `RepoOps.run_land`).
+signal worktree_land_requested(spec: Dictionary)
 ## A missing worktree was found (see `RepoOps.worktree_located`).
 signal worktree_located(from: String, to: String)
 
@@ -329,11 +331,12 @@ func _ready() -> void:
 			worktree_conflicts_requested.emit(path))
 	_ops.close_requested.connect(func(path: String) -> void: worktree_close_requested.emit(path))
 	_ops.delete_requested.connect(func(path: String, force: bool, branch: String, remote: String,
-			keep: Dictionary, shelve: bool) -> void:
-		worktree_delete_requested.emit(path, force, branch, remote, keep, shelve))
+			loose: Dictionary, shelve: bool) -> void:
+		worktree_delete_requested.emit(path, force, branch, remote, loose, shelve))
 	_ops.shelf_requested.connect(func(oid: String) -> void: worktree_shelf_requested.emit(oid))
 	_ops.move_requested.connect(func(from: String, to: String, undo: bool) -> void:
 		worktree_move_requested.emit(from, to, undo))
+	_ops.land_requested.connect(func(spec: Dictionary) -> void: worktree_land_requested.emit(spec))
 	_ops.worktree_located.connect(func(from: String, to: String) -> void: worktree_located.emit(from, to))
 	add_child(_menu)
 	_menu.auto_run = false

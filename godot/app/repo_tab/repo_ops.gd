@@ -20,7 +20,7 @@ signal close_requested(path: String)
 ## unless empty): run it from another worktree (see `delete_worktree`).
 ## `keep` (`{name, oid}`, unless empty) keeps a detached worktree's commit
 ## as a new branch first.
-signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary, shelve: bool)
+signal delete_requested(path: String, force: bool, branch: String, remote: String, loose: Dictionary, shelve: bool)
 ## Show shelf on a delete's toast: the Shelves view with shelf `oid` selected.
 signal shelf_requested(oid: String)
 ## Remote `old` was renamed to `new` (Remotes… keeps it selected).
@@ -29,6 +29,9 @@ signal remote_renamed(old: String, new: String)
 ## `undo` takes back the repository's newest move. The tab closes its view
 ## first and runs `run_worktree_move` from another worktree.
 signal move_requested(from: String, to: String, undo: bool)
+## Land a worktree as `spec` says (see `run_land`), from another one when its
+## folder goes.
+signal land_requested(spec: Dictionary)
 ## Missing worktree `from` was found at `to` (Locate…).
 signal worktree_located(from: String, to: String)
 ## The Changes view should show; with `conflicts`, at the first conflicted file.
@@ -158,8 +161,6 @@ var _restore_after: String = ""
 var _form_kind: String = ""
 ## The new-task folder was edited by hand: stop following the branch name.
 var _folder_edited: bool = false
-## The worktree that goes with the branch in the delete branch form, or {}.
-var _branch_worktree: Dictionary = {}
 ## A folder picked for new tasks to go in (its name still follows the
 ## branch), or "" for the template's.
 var _folder_parent: String = ""
@@ -244,6 +245,7 @@ func _ready() -> void:
 	_merge_dialog = MERGE_DIALOG.instantiate() as MergeDialog
 	_merge_dialog.start_requested.connect(_start_merge)
 	_merge_dialog.pick_requested.connect(_start_pick)
+	_merge_dialog.land_requested.connect(_start_land)
 	_merge_dialog.compare_requested.connect(compare_requested.emit)
 	_merge_dialog.restack_requested.connect(func() -> void: _stack.apply_check(session.current_branch()))
 	_merge_dialog.session = session
@@ -973,7 +975,7 @@ func discard_shelf_files(shelf: Dictionary, paths: PackedStringArray) -> void:
 	_form.narrow()
 	if one:
 		_form.add_item("file", _file_icon(codes.get(paths[0], "")), paths[0], true, true,
-				[_fact(String(shelf["name"]), &"", "", &"GitShelf")], false, "", "", "", codes.get(paths[0], ""))
+				[_fact(String(shelf["name"]), &"", "", &"GitShelf")], false, "", codes.get(paths[0], ""))
 	else:
 		var items: Array = []
 		for path: String in paths:
@@ -1054,7 +1056,7 @@ func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = f
 			facts.append(_fact(tr("Unsaved"), &"warning"))
 		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts, "code": code})
 	if items.size() == 1:
-		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"], false, "", "", "",
+		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"], false, "",
 				items[0]["code"])
 	else:
 		_form.add_items(items)
@@ -1252,21 +1254,36 @@ func _open_branch_delete(info: Dictionary) -> void:
 	if here and not bool(_this_worktree().get("is_main", true)):
 		wt = _this_worktree()
 	_delete_branch_remote = ""
-	_branch_worktree = wt
-	_begin_form("delete_branch", "Delete branch", "Delete", _submit_branch_delete.bind(info, wt))
-	_form.narrow()
+	_begin_delete_form("delete_branch", "Delete branch", wt, _submit_branch_delete.bind(info, wt))
 	_form.add_item("branch", &"GitBranch", branch, true, true, _branch_facts(info, _delete_info_pending()))
 	if not wt.is_empty():
-		_form.add_item("", &"Folder", _folder_name(String(wt["path"])), true, true, _worktree_facts(wt),
+		_form.add_item("folder", &"Folder", _folder_name(String(wt["path"])), true, true, _worktree_facts(wt),
 				false, String(wt["path"]))
-		_add_shelve_row("shelve", wt)
 	var remote: String = String(info["remote"])
 	if not remote.is_empty():
 		_form.add_item("remote", &"GitRemote", remote, _merged(info))
 	if wt.is_empty() and here:
 		_form.add_aside(&"GitBranch", tr("Switches to %s") % base_branch())
-	_form.make_destructive()
 	_form.open()
+
+
+## Starts a delete form for worktree `wt` ({}: none) that runs
+## `submit(values, shelving)`. Its button is Delete, or with changed files
+## there Shelve and delete, with Discard and delete apart at the left end
+## (alone when git can't shelve them: files in conflict).
+func _begin_delete_form(kind: String, title_text: String, wt: Dictionary, submit: Callable) -> void:
+	# `submit` has its own arguments bound: these two go before them.
+	var run: Callable = func(kept: bool) -> void: submit.call(_form.values(), kept)
+	var shelving: bool = _can_shelve(wt)
+	var ok_text: String = "Shelve and delete" if shelving \
+			else "Discard and delete" if int(wt.get("changed", 0)) > 0 else "Delete"
+	_begin_form(kind, title_text, ok_text, func(_values: Dictionary) -> void: run.call(shelving))
+	_form.narrow()
+	if shelving:
+		_form.set_ok_icon(AppTheme.icon(&"GitShelf"))
+		_form.set_alternative("Discard and delete", run.bind(false), true)
+	else:
+		_form.make_destructive()
 
 
 ## A fact of a delete form's row (see `FormDialog.add_item`): a badge, with
@@ -1305,31 +1322,14 @@ static func _can_shelve(wt: Dictionary) -> bool:
 	return int(wt.get("changed", 0)) > 0 and int(wt.get("conflicts", 0)) == 0 and not bool(wt.get("prunable", false))
 
 
-## The row under worktree `wt`'s that shelves its changes before the delete,
-## ticked, as field `key`; none when there is nothing it could shelve.
-func _add_shelve_row(key: String, wt: Dictionary) -> void:
-	if _can_shelve(wt):
-		_form.add_option(key, &"GitShelf", tr("Shelve changes"), true, _shelve_facts(wt, true), true)
-
-
-## The shelve row's badge: the files it keeps, or (unticked) loses.
-func _shelve_facts(wt: Dictionary, kept: bool) -> Array[Dictionary]:
-	var count: int = int(wt["changed"])
-	if kept:
-		return [_fact(_files(count), &"success")]
-	return [_fact(tr("1 file lost") if count == 1 else tr("%d files lost") % count, &"warning",
-			tr("Changes that are not committed go with the folder"))]
-
-
-## What deleting worktree `wt` (`changed`, `locked`) loses: its changed
-## files (a warning, unless `own_row` and they have a shelve row) and its
-## lock.
-func _worktree_facts(wt: Dictionary, own_row: bool = true) -> Array[Dictionary]:
+## What deleting worktree `wt` (`changed`, `conflicts`, `locked`) touches
+## there: its changed files (a warning) and its lock.
+func _worktree_facts(wt: Dictionary) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var changed: int = int(wt.get("changed", 0))
-	if changed > 0 and not (own_row and _can_shelve(wt)):
+	if changed > 0:
 		out.append(_fact(tr("1 changed file") if changed == 1 else tr("%d changed files") % changed, &"warning",
-				tr("Changes that are not committed go with the folder")))
+				tr("Conflicts: can't be shelved") if int(wt.get("conflicts", 0)) > 0 else ""))
 	if bool(wt.get("locked", false)):
 		out.append(_fact(tr("locked"), &"", "", &"Lock"))
 	return out
@@ -1339,13 +1339,13 @@ static func _folder_name(path: String) -> String:
 	return path.replace("\\", "/").trim_suffix("/").get_file()
 
 
-func _submit_branch_delete(values: Dictionary, info: Dictionary, wt: Dictionary) -> void:
+func _submit_branch_delete(values: Dictionary, shelving: bool, info: Dictionary, wt: Dictionary) -> void:
 	var branch: String = String(info["branch"])
 	var shown_remote: String = String(info["remote"]) if not String(info["remote"]).is_empty() else _delete_branch_remote
 	var remote: String = shown_remote if bool(values.get("remote", false)) else ""
 	if not wt.is_empty():
 		var force: bool = int(wt.get("changed", 0)) > 0 or bool(wt.get("locked", false))
-		delete_requested.emit(String(wt["path"]), force, branch, remote, {}, bool(values.get("shelve", false)))
+		delete_requested.emit(String(wt["path"]), force, branch, remote, {}, shelving)
 	elif bool(info["is_head"]):
 		_switch_then = func(ok: bool) -> void:
 			if ok:
@@ -1404,7 +1404,7 @@ func _show_shelved(ok: bool, job: int, text: String, names: Array[Dictionary], w
 		rows.append({"icon": &"GitShelf", "text": tr("1 file shelved") if files == 1
 				else tr("%d files shelved") % files})
 		more.append({"label": "Show shelf" if oids.size() == 1 else "Show shelves",
-			"run": func() -> void: shelf_requested.emit(oids[0])})
+			"run": func() -> void: shelf_requested.emit(oids[0]), "stay": not actions.is_empty()})
 	var panel: PanelContainer = feedback.toasts.show_success(text, undo, "Undo", rows, message, more)
 	if undo.is_valid():
 		feedback.tie_undo(session, job, panel)
@@ -1754,6 +1754,87 @@ func merge_dialog() -> MergeDialog:
 	return _merge_dialog
 
 
+## Opens the merge dialog to land worktree `path` (Land…): its branch into
+## another local branch, then its delete.
+func land_worktree(path: String) -> void:
+	when_clear("worktrees", PackedStringArray([path]), func() -> void:
+		# As of now: the question before may have saved files.
+		var land: Dictionary = session.land_info(path)
+		if String(land.get("block", "none")).is_empty():
+			_merge_origin = Actions.origin()
+			_merge_dialog.open_land(land))
+
+
+## The dialog's Land: asks about unsaved edits where it writes, then hands it
+## to the tab.
+func _start_land(land: Dictionary, target: String, strategy: String, message: String, shelving: bool,
+		parts: PackedStringArray) -> void:
+	var path: String = String(land["path"])
+	var site: String = String(_merge_dialog.land_site().get("path", ""))
+	var spec: Dictionary = {"path": path, "branch": String(land["branch"]), "target": target, "site": site,
+		"mode": String(MERGE_MODES[strategy]), "message": message, "shelve": shelving, "parts": parts,
+		"changed": int(land["changed"]), "commits": _merged_subjects()}
+	var written: PackedStringArray = PackedStringArray([path])
+	if not site.is_empty():
+		written.append(site)
+	when_clear("worktrees", written, func() -> void: land_requested.emit(spec))
+
+
+## Lands a worktree as `spec` says: `{path, branch, target, mode, message,
+## shelve, parts, changed, commits}` (see `RepoSession.land`; `commits` are
+## the merged ones' subjects). `then` gets `RepoSession.landed`, or {} when
+## it failed.
+func run_land(spec: Dictionary, then: Callable) -> int:
+	var path: String = String(spec["path"])
+	var parts: PackedStringArray = spec["parts"]
+	if parts.has("folder"):
+		# What Try again repeats when git could not delete the folder.
+		_worktree_deletes[path.replace("\\", "/")] = {"force": int(spec["changed"]) > 0, "branch": "", "shelve": true}
+	var job: int = session.land(path, String(spec["target"]), String(spec["mode"]), String(spec["message"]),
+			bool(spec["shelve"]), parts)
+	return _track(job, tr("Landing %s") % String(spec["branch"]), "", func(ok: bool) -> void:
+		var done: Dictionary = session.landed(job) if ok else {}
+		if not done.is_empty() and String(done["stopped"]).is_empty():
+			_show_landed(job, done)
+		then.call(done))
+
+
+## The toast of land `job`: what landed where, what went with it, what
+## stayed (with why in Details) and Undo.
+func _show_landed(job: int, done: Dictionary) -> void:
+	var folders: PackedStringArray = done["folders"]
+	var names: Array[Dictionary] = [{"icon": &"GitMerge", "text": "%s → %s" % [done["branch"], done["target"]]}]
+	for path: String in folders:
+		names.append({"icon": &"GitWorktree", "text": _folder_name(path)})
+	for remote: String in PackedStringArray(done["remotes"]):
+		names.append(remote_name_row(remote))
+	var gone: bool = names.size() > 1
+	_show_cleaned_up(job, tr("Landed and deleted") if gone else tr("Landed"), names, folders,
+			undo_land if bool(done["moved"]) else Callable(), done["failed"])
+
+
+## Takes back the newest land, but for its folder.
+func undo_land() -> void:
+	_track(session.undo_land(), "Restoring", "Restored")
+
+
+## The subjects of the commits the merge dialog lists.
+func _merged_subjects() -> PackedStringArray:
+	var subjects: PackedStringArray = PackedStringArray()
+	for commit: Dictionary in _merge_dialog.preview().get("commits", []):
+		subjects.append(String(commit["subject"]))
+	return subjects
+
+
+## Shows Changes with a message for the squash of `shown` (its commits'
+## `subjects`) into `into` staged there.
+func suggest_squash(subjects: PackedStringArray, shown: String, into: String) -> void:
+	var summary: String = subjects[0] if subjects.size() == 1 else "Squash %s into %s" % [shown, into]
+	var body: String = "" if subjects.size() == 1 else "\n".join(Array(subjects).map(func(s: String) -> String: return "* " + s))
+	message_suggested.emit(summary, body)
+	changes_requested.emit(false)
+
+
 ## Starts what the merge dialog chose: `strategy` `merge` (always a merge
 ## commit), `squash`, `ff` (fast-forward only) or `rebase` (the current
 ## branch onto `target`); local changes go on a shelf first when
@@ -1767,11 +1848,8 @@ func _start_merge(target: String, shown: String, strategy: String, message: Stri
 		return
 	var mode: String = MERGE_MODES.get(strategy, "default")
 	var job: int = session.merge(target, mode, message, shelve_first)
-	var subjects: PackedStringArray = PackedStringArray()
-	for commit: Dictionary in _merge_dialog.preview().get("commits", []):
-		subjects.append(String(commit["subject"]))
 	if job >= 0:
-		_merges[job] = {"target": target, "shown": shown, "mode": mode, "commits": subjects}
+		_merges[job] = {"target": target, "shown": shown, "mode": mode, "commits": _merged_subjects()}
 	_track(job, tr("Merging %s") % shown, "", Callable(), _merge_origin)
 
 
@@ -3204,15 +3282,6 @@ func _on_form_field(key: String) -> void:
 	if _form_kind == "delete_worktree":
 		if key == "delete_branch":
 			_form.set_field_visible("remote", bool(_form.values()["delete_branch"]))
-		elif key == "keep":
-			_form.set_item_facts("folder", _folder_facts())
-			_form.set_item_facts("keep", _keep_facts(bool(_form.values()["keep"])))
-		elif key == "shelve":
-			_form.set_item_facts("shelve", _shelve_facts(_worktree_delete, bool(_form.values()["shelve"])))
-		return
-	if _form_kind == "delete_branch":
-		if key == "shelve":
-			_form.set_item_facts("shelve", _shelve_facts(_branch_worktree, bool(_form.values()["shelve"])))
 		return
 	if _form_kind != "task" and _form_kind != "move_worktree":
 		return
@@ -3359,7 +3428,7 @@ func locate_worktree_at(old: String, picked: String) -> int:
 ## (ticked once the check finds it merged) and its remote branch. It opens
 ## at once and the checks fill in: whether the branch is merged and, for a
 ## detached worktree, the branch a rebase or bisect there started from, or
-## the commits on no branch (offered to keep as a new branch).
+## the commits on no branch (the toast after the delete offers to keep them).
 func remove_worktree(worktree: Dictionary) -> void:
 	# One git lists no more is only kept for its unsaved edits: it goes with them.
 	var ask: Callable = func() -> void: pass
@@ -3379,18 +3448,14 @@ func _ask_remove_worktree(worktree: Dictionary) -> void:
 		"missing": bool(worktree.get("prunable", false)),
 		"locked": bool(worktree.get("locked", false)), "operation": String(listed.get("operation", "")),
 		"head": String(listed.get("head", "")), "unreferenced": 0, "branch_info": {}, "rebasing": false}
-	_begin_form("delete_worktree", "Delete worktree", "Delete", _submit_worktree_delete)
-	_form.narrow()
+	_begin_delete_form("delete_worktree", "Delete worktree", _worktree_delete, _submit_worktree_delete)
 	_form.add_item("folder", &"Folder", String(worktree.get("short", _folder_name(path))), true, true,
 			_folder_facts(), false, path)
-	_add_shelve_row("shelve", _worktree_delete)
 	if not branch.is_empty():
 		_add_branch_rows(_start_delete_info(branch, {"kind": "worktree"}))
 	# A missing folder has nothing to check: no changes, operation or HEAD left.
 	_worktree_info_job = session.load_worktree_delete_info(path) \
 			if branch.is_empty() and not bool(_worktree_delete["missing"]) else -1
-	_form.validator = _check_worktree_delete
-	_form.make_destructive()
 	_form.open()
 
 
@@ -3436,15 +3501,12 @@ func _on_worktree_info(job: int) -> void:
 	elif int(info["unreferenced"]) > 0 and String(info["operation"]).is_empty():
 		_worktree_delete["unreferenced"] = int(info["unreferenced"])
 		_worktree_delete["head"] = String(info["head"])
-		_form.add_item("keep", &"GitBranch", _keep_name(String(_worktree_delete["path"])), true, false,
-				_keep_facts(true), false, tr("Keep the commits on no branch as a new branch"), "keep_name",
-				tr("Keep as"))
 	_form.set_item_facts("folder", _folder_facts())
 	_form.fit()
 
 
 ## What deleting the worktree loses: its changes and lock, the operation in
-## progress there, and the commits on no branch unless they are kept.
+## progress there, and the commits on no branch.
 func _folder_facts() -> Array[Dictionary]:
 	if bool(_worktree_delete.get("missing", false)):
 		return [_fact(tr("Folder already gone"), &"", tr("Only git's record of the worktree goes"), &"StatusWarning")]
@@ -3453,17 +3515,10 @@ func _folder_facts() -> Array[Dictionary]:
 	if OPERATION_FACTS.has(operation):
 		out.append(_fact(tr(OPERATION_FACTS[operation]), &"warning"))
 	var lost: int = int(_worktree_delete["unreferenced"])
-	if lost > 0 and not bool(_form.values().get("keep", false)):
+	if lost > 0:
 		out.append(_fact(tr("1 commit on no branch") if lost == 1 else tr("%d commits on no branch") % lost,
 				&"warning", tr("Commits that no branch or tag has go with the folder")))
 	return out
-
-
-## The keep row's badge: the commits it keeps (green while ticked).
-func _keep_facts(kept: bool) -> Array[Dictionary]:
-	var count: int = int(_worktree_delete["unreferenced"])
-	return [_fact(tr("1 commit") if count == 1 else tr("%d commits") % count, &"success" if kept else &"", "",
-			&"GitCommit")]
 
 
 ## A free branch name for a detached worktree's commits: its folder's name.
@@ -3479,44 +3534,52 @@ func _keep_name(path: String) -> String:
 	return free
 
 
-func _check_worktree_delete(values: Dictionary) -> String:
-	if not bool(values.get("keep", false)):
-		return ""
-	return _check_branch_name({"name": String(values.get("keep_name", ""))}, "")
-
-
-func _submit_worktree_delete(values: Dictionary) -> void:
+func _submit_worktree_delete(values: Dictionary, shelving: bool) -> void:
 	var info: Dictionary = _worktree_delete["branch_info"]
 	var branch: String = String(info.get("branch", "")) if bool(values.get("delete_branch", false)) else ""
 	var remote: String = String(info.get("remote", "")) \
 			if not branch.is_empty() and bool(values.get("remote", false)) else ""
-	var keep: Dictionary = {}
-	if bool(values.get("keep", false)):
-		keep = {"name": String(values["keep_name"]), "oid": String(_worktree_delete["head"])}
+	# Deleted before the check came back: there may be such commits.
+	var loose: Dictionary = {}
+	if (int(_worktree_delete["unreferenced"]) > 0 or _worktree_info_job >= 0) \
+			and not String(_worktree_delete["head"]).is_empty():
+		loose = {"count": int(_worktree_delete["unreferenced"]), "oid": String(_worktree_delete["head"])}
 	# An operation in progress (a stopped rebase, say) goes with the folder.
 	var force: bool = int(_worktree_delete["changed"]) > 0 or bool(_worktree_delete["locked"]) \
 			or not String(_worktree_delete["operation"]).is_empty()
-	delete_requested.emit(String(_worktree_delete["path"]), force, branch, remote, keep,
-			bool(values.get("shelve", false)))
+	delete_requested.emit(String(_worktree_delete["path"]), force, branch, remote, loose, shelving)
 
 
 ## Deletes worktree `path` from this worktree, with `branch` unless empty
 ## (merged or not: the dialog said what goes) and remote branch `remote`
-## unless empty; deleting the branch offers Undo. `keep` (`{name, oid}`,
-## unless empty) first keeps a detached worktree's commit as a new branch;
-## `shelving` first puts its changes on a shelf.
+## unless empty; deleting the branch offers Undo. `loose` (`{count, oid}`,
+## unless empty) are a detached worktree's commits on no branch, which the
+## toast offers to keep; `shelving` first puts its changes on a shelf.
 func delete_worktree(path: String, force: bool, branch: String, remote: String = "",
-		keep: Dictionary = {}, shelving: bool = false) -> void:
-	_worktree_deletes[path.replace("\\", "/")] = {"force": force, "branch": branch, "remote": remote, "keep": keep,
+		loose: Dictionary = {}, shelving: bool = false) -> void:
+	_worktree_deletes[path.replace("\\", "/")] = {"force": force, "branch": branch, "remote": remote, "loose": loose,
 		"shelve": shelving}
 	var names: Array[Dictionary] = [{"icon": &"GitWorktree", "text": _folder_name(path)}]
-	if keep.is_empty() and not branch.is_empty():
+	if not branch.is_empty():
 		_run_branch_delete(branch, remote, path, force, shelving)
 		return
-	var job: int = session.remove_worktree(path, force, shelving) if keep.is_empty() \
-			else session.remove_worktree_keeping(path, force, shelving, String(keep["name"]), String(keep["oid"]))
+	var message: String = ""
+	var actions: Array[Dictionary] = []
+	if not loose.is_empty():
+		var count: int = int(loose["count"])
+		if count > 0:
+			message = tr("1 commit on no branch") if count == 1 else tr("%d commits on no branch") % count
+		actions.append({"label": "Keep as branch", "run": _keep_as_branch.bind(path, String(loose["oid"]))})
+	var job: int = session.remove_worktree(path, force, shelving)
 	_track(job, "Deleting worktree", "", _show_shelved.bind(job, "Deleted worktree", names,
-			PackedStringArray([path])), null, Callable(), "", names)
+			PackedStringArray([path]), Callable(), message, actions), null, Callable(), "", names)
+
+
+## Makes a branch at `oid`, the commit deleted worktree `path` had checked
+## out, named after its folder.
+func _keep_as_branch(path: String, oid: String) -> void:
+	var branch: String = _keep_name(path)
+	_track(session.create_branch(branch, oid, false), tr("Creating %s") % branch, tr("Created branch %s") % branch)
 
 
 ## Deletes again the worktree whose deletion failed with `error` (a program
@@ -3531,7 +3594,7 @@ func retry_worktree_delete(error: Dictionary) -> void:
 		return
 	var choice: Dictionary = _worktree_deletes.get(path, {})
 	delete_worktree(path, bool(choice.get("force", false)), String(choice.get("branch", "")),
-			String(choice.get("remote", "")), choice.get("keep", {}) as Dictionary, bool(choice.get("shelve", false)))
+			String(choice.get("remote", "")), choice.get("loose", {}) as Dictionary, bool(choice.get("shelve", false)))
 
 
 ## The worktree a failed `git worktree remove` was deleting, or "".
@@ -3648,16 +3711,23 @@ func _show_cleaned(ok: bool, job: int, worktrees: PackedStringArray) -> void:
 		names.append({"icon": &"GitShelf", "text": tr("1 shelf") if shelves == 1 else tr("%d shelves") % shelves})
 	var undoable: bool = shelves > 0 or not PackedStringArray(done["branches"]).is_empty() \
 			or not PackedStringArray(done["remotes"]).is_empty()
+	_show_cleaned_up(job, tr("Cleaned up"), names, worktrees, undo_clean_up if undoable else Callable(), done["failed"])
+
+
+## The toast `text` of a job that deleted `names`, with the shelves it made
+## of changes in `worktrees`, what `failed` to go (why in Details) and `undo`.
+func _show_cleaned_up(job: int, text: String, names: Array[Dictionary], worktrees: PackedStringArray, undo: Callable,
+		not_deleted: Array) -> void:
 	var kept: PackedStringArray = PackedStringArray()
 	var reasons: PackedStringArray = PackedStringArray()
-	for failed: Dictionary in done["failed"]:
+	for failed: Dictionary in not_deleted:
 		kept.append(String(failed["name"]))
 		reasons.append("%s\n%s" % [failed["name"], String(failed["error"]["stderr"]).strip_edges()])
 	var more: Array[Dictionary] = []
 	if not kept.is_empty():
 		more.append({"label": "Details", "run": func() -> void:
 			feedback.toasts.show_details(tr("Not deleted"), "\n\n".join(reasons))})
-	_show_shelved(true, job, tr("Cleaned up"), names, worktrees, undo_clean_up if undoable else Callable(),
+	_show_shelved(true, job, text, names, worktrees, undo,
 			tr("Kept: %s") % ", ".join(kept) if not kept.is_empty() else "", more)
 
 
@@ -3709,11 +3779,7 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 				message_suggested.emit(picked[0], picked[1])
 				changes_requested.emit(false)
 		elif ok and String(merge["mode"]) == "squash":
-			var subjects: PackedStringArray = merge["commits"]
-			var summary: String = subjects[0] if subjects.size() == 1 else "Squash %s into %s" % [merge["shown"], _here()]
-			var body: String = "" if subjects.size() == 1 else "\n".join(Array(subjects).map(func(s: String) -> String: return "* " + s))
-			message_suggested.emit(summary, body)
-			changes_requested.emit(false)
+			suggest_squash(merge["commits"], String(merge["shown"]), _here())
 		elif not ok and kind == "conflict":
 			# The banner says what is left to resolve.
 			changes_requested.emit(true)

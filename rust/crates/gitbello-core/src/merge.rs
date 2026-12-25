@@ -84,6 +84,8 @@ pub struct PreviewConflict {
 pub struct MergePreview {
     /// The ref or commit as asked for (`feature/x`, `origin/x`, an oid).
     pub target: String,
+    /// The local branch a land merges into; empty for HEAD.
+    pub into: String,
     /// The commit it names.
     pub oid: String,
     /// Nothing to merge: `target` is already in HEAD.

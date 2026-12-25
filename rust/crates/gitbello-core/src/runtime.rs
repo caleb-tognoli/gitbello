@@ -102,6 +102,7 @@ mod host_copies;
 mod host_stamps;
 mod identity;
 mod ignore;
+mod land;
 mod line_history;
 mod locate_file;
 mod merged_branch;
@@ -216,6 +217,11 @@ pub use ignore::{
     IGNORE_WRITE_LABELS, MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, SHOW_EDITS_JOB_LABEL,
     STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
+pub use land::{
+    LandBlock, LandInfo, LandSpec, LandStop, LandUndo, Landed, LAND_JOB_LABEL, MAX_LAND_UNDO,
+    UNDO_LAND_JOB_LABEL,
+};
+use land::{LandRun, LandState};
 use line_history::{apply_line_history, line_histories_after_skip, line_histories_after_status};
 pub use line_history::{LineHistoryState, LINE_HISTORY_JOB_LABEL};
 pub use locate_file::{LocatedFile, LOCATE_FILE_JOB_LABEL};
@@ -467,6 +473,8 @@ const REFRESH_ON_FAILURE: &[&str] = &[
     UNDO_BRANCH_DELETE_JOB_LABEL,
     CLEANUP_JOB_LABEL,
     UNDO_CLEANUP_JOB_LABEL,
+    LAND_JOB_LABEL,
+    UNDO_LAND_JOB_LABEL,
     PULL_JOB_LABEL,
     "cherry-pick",
     "abort",
@@ -510,6 +518,8 @@ const PROMPTING_LABELS: &[&str] = &[
     branch_delete::DELETE_REMOTE_BRANCH_JOB_LABEL,
     cleanup::CLEANUP_JOB_LABEL,
     cleanup::UNDO_CLEANUP_JOB_LABEL,
+    land::LAND_JOB_LABEL,
+    land::UNDO_LAND_JOB_LABEL,
     // RefOp labels: deleting a branch or tag can delete it on a remote too,
     // and an annotated tag is signed when tag.gpgSign is on.
     "delete branch",
@@ -1363,7 +1373,8 @@ pub struct RepoState {
     /// file's read that one ended beside may hold the file from before it.
     writes_done: u64,
     merge_preview: Option<MergePreview>,
-    merge_preview_requested: Option<String>,
+    /// What it merges and into which branch (empty: HEAD).
+    merge_preview_requested: Option<(String, String)>,
     rebase_check: Option<RebaseCheck>,
     rebase_check_requested: Option<String>,
     pick_check: Option<PickCheck>,
@@ -1522,6 +1533,7 @@ pub struct RepoState {
     /// The worktree folder disappeared.
     missing: bool,
     cleanup: CleanupState,
+    land: LandState,
     /// Linked worktrees whose work is finished ([`finished`]).
     finished: Vec<crate::worktrees::FinishedWorktree>,
     ignore: IgnoreState,
@@ -1657,6 +1669,7 @@ impl RepoState {
             sign_in: None,
             missing: false,
             cleanup: CleanupState::default(),
+            land: LandState::default(),
             finished: Vec::new(),
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
@@ -2623,6 +2636,7 @@ impl RepoState {
             UndoKind::DeleteGroup => self.group_views.deleted_len(),
             UndoKind::HostCopy => self.host_copy_undo.len(),
             UndoKind::Cleanup => self.cleanup.undo.len(),
+            UndoKind::Land => self.land.undo.len(),
         }
     }
 
@@ -3325,6 +3339,9 @@ pub struct Runtime {
     leftover_worktrees: Arc<Mutex<HashSet<PathBuf>>>,
     /// The shelves deleted worktrees' changes went to.
     deleted_shelves: DeletedShelves,
+    /// The lands that stopped, by the normalized path of the worktree the
+    /// merge ran in.
+    land_runs: HashMap<PathBuf, LandRun>,
     /// Setups on SSH hosts that may still run after their connection was lost.
     lost_setups: new_worktree::LostSetups,
     /// Worktree moves and locates: results, and what Edit → Undo takes back.
@@ -3445,6 +3462,7 @@ impl Runtime {
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
             leftover_worktrees: Arc::default(),
             deleted_shelves: DeletedShelves::default(),
+            land_runs: HashMap::new(),
             lost_setups: Arc::default(),
             worktree_moves: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
@@ -5495,7 +5513,7 @@ impl Runtime {
         let full = state.full_ref_name(target);
         let branch = state.current_branch().map(str::to_owned);
         state.merge_preview = None;
-        state.merge_preview_requested = Some(target.to_owned());
+        state.merge_preview_requested = Some((target.to_owned(), String::new()));
         let target = target.to_owned();
         Some(
             self.scheduler
@@ -5503,6 +5521,7 @@ impl Runtime {
                     let mut preview = ctx.backend().merge_preview(
                         &toplevel,
                         &full,
+                        "HEAD",
                         branch.as_deref(),
                         ctx.cancel_token(),
                     )?;
@@ -5529,6 +5548,7 @@ impl Runtime {
         self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         let state = self.repos.get_mut(key)?;
         let full = state.full_ref_name(target);
+        self.land_runs.remove(&normalize(&toplevel));
         state.note_merge(&full, mode);
         let state = &*state;
         let branch = state.current_branch().unwrap_or("HEAD");
@@ -7144,6 +7164,7 @@ impl Runtime {
         }
         self.apply_stack_event(job, &label, &kind, &repo);
         self.apply_restack_event(job, &label, &kind, &repo);
+        self.apply_land_event(job, &kind, &repo);
         self.apply_reach_event(&label, &kind, &repo, out);
         self.fetch_times_after(&label, &kind, &repo);
         let Some(state) = self.repos.get_mut(&repo) else {
@@ -7155,10 +7176,12 @@ impl Runtime {
         Self::apply_search_replace_event(state, job, &kind);
         if label == MERGE_PREVIEW_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::MergePreview(mut preview))) = kind {
-                if state.merge_preview_requested.as_deref() != Some(preview.target.as_str()) {
+                let asked = state.merge_preview_requested.as_ref();
+                if !asked.is_some_and(|(t, i)| *t == preview.target && *i == preview.into) {
                     return;
                 }
-                if let Some(status) = &state.status {
+                // A land's job read the overlap where its merge would run.
+                if let Some(status) = state.status.as_ref().filter(|_| preview.into.is_empty()) {
                     preview.overlap = status
                         .changes
                         .iter()
@@ -7510,6 +7533,7 @@ impl Runtime {
             REMOVE_WORKTREE_JOB_LABEL,
             CLEANUP_JOB_LABEL,
             UNDO_CLEANUP_JOB_LABEL,
+            LAND_JOB_LABEL,
         ]
         .contains(&label.as_str());
         let ignore_job = IGNORE_WRITE_LABELS.contains(&label.as_str());
@@ -7929,6 +7953,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::FolderSize(_)
         | JobOutput::CleanedUp(_)
         | JobOutput::CleanupUndone(_)
+        | JobOutput::Landed(_)
+        | JobOutput::LandUndone(_)
         | JobOutput::BranchRenamed(_)
         | JobOutput::BranchRenameUndone(_)
         | JobOutput::MergePreview(_)

@@ -525,7 +525,7 @@ pub(super) fn delete_job(
         None => None,
     };
     if let Some(removal) = &delete.worktree {
-        remove_shelving(backend, repo, removal, None, removals, cancel)?;
+        remove_shelving(backend, repo, removal, removals, cancel)?;
     }
     let mut remote = None;
     if let Some(target) = &delete.remote {

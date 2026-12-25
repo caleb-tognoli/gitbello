@@ -637,7 +637,7 @@ fn is_shared(r: &Ref, scope: &CleanupScope, refs: &[Ref]) -> bool {
             .is_some_and(|up| up.branch == r.short_name && is_default(&up, refs))
 }
 
-fn is_default(branch: &RemoteBranch, refs: &[Ref]) -> bool {
+pub(super) fn is_default(branch: &RemoteBranch, refs: &[Ref]) -> bool {
     crate::worktrees::default_base(refs, Some(&branch.remote))
         .is_some_and(|base| base == branch.short_name())
 }
@@ -937,11 +937,11 @@ fn sort_rows(rows: &mut [CleanupRow]) {
 
 /// The parts a [`CleanupPick`] names, with what the scan knew of them.
 #[derive(Debug, Default)]
-struct CleanupPlan {
-    folders: Vec<(WorktreeRemoval, Option<String>)>,
-    branches: Vec<CleanedBranch>,
+pub(super) struct CleanupPlan {
+    pub folders: Vec<(WorktreeRemoval, Option<String>)>,
+    pub branches: Vec<CleanedBranch>,
     /// With the local branch each belongs to.
-    remotes: Vec<(RemoteBranch, String, Option<String>)>,
+    pub remotes: Vec<(RemoteBranch, String, Option<String>)>,
     shelves: Vec<String>,
     shelf_name: Option<String>,
 }
@@ -994,7 +994,7 @@ impl CleanupPlan {
         plan
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.folders.is_empty()
             && self.branches.is_empty()
             && self.remotes.is_empty()
@@ -1031,7 +1031,7 @@ fn folder_label(path: &Path) -> String {
 }
 
 /// The work of [`Runtime::clean_up`]. Fails only when nothing went.
-fn run_cleanup(
+pub(super) fn run_cleanup(
     backend: &dyn GitBackend,
     repo: &Path,
     toplevel: &Path,
@@ -1044,7 +1044,7 @@ fn run_cleanup(
     // Branches whose worktree or remote branch stayed.
     let mut held: HashSet<&str> = HashSet::new();
     for (removal, branch) in &plan.folders {
-        match remove_shelving(backend, repo, removal, None, removals, cancel) {
+        match remove_shelving(backend, repo, removal, removals, cancel) {
             Ok(()) => done.folders.push(removal.path.clone()),
             Err(err) => {
                 held.extend(branch.as_deref());
@@ -1171,7 +1171,7 @@ fn push_deletes<'a>(
 
 /// The work of [`Runtime::undo_cleanup`]; what is back already is left, so
 /// an undo that failed halfway can run again.
-fn restore_cleanup(
+pub(super) fn restore_cleanup(
     backend: &dyn GitBackend,
     toplevel: &Path,
     undo: &CleanupUndo,

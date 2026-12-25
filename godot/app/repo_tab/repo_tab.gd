@@ -34,6 +34,8 @@ var _pending_delete: Dictionary = {}
 ## A worktree move waiting for the shown worktree to load (see
 ## `_move_worktree`), or empty.
 var _pending_move: Dictionary = {}
+## A land waiting for the shown worktree to load (see `_land_worktree`).
+var _pending_land: Dictionary = {}
 ## The missing worktree whose chip was chosen (a `worktrees()` entry): the
 ## missing panel shows instead of a view, with Locate… and Delete…; else {}.
 var _missing: Dictionary = {}
@@ -655,6 +657,7 @@ func _connect(v: WorktreeView) -> void:
 	v.worktree_delete_requested.connect(_delete_worktree)
 	v.worktree_shelf_requested.connect(_show_shelf)
 	v.worktree_move_requested.connect(_move_worktree)
+	v.worktree_land_requested.connect(_land_worktree)
 	v.worktree_located.connect(_on_worktree_located)
 	v.worktree_missing.connect(_on_worktree_missing.bind(v))
 	v.session.unsaved_files_changed.connect(_on_unsaved_changed)
@@ -663,7 +666,7 @@ func _connect(v: WorktreeView) -> void:
 func _disconnect(v: WorktreeView) -> void:
 	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_conflicts_requested,
 			v.worktree_run_requested, v.worktree_close_requested, v.worktree_delete_requested,
-			v.worktree_shelf_requested, v.worktree_move_requested, v.worktree_located,
+			v.worktree_shelf_requested, v.worktree_move_requested, v.worktree_land_requested, v.worktree_located,
 			v.worktree_missing, v.session.unsaved_files_changed]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
@@ -770,6 +773,7 @@ func _on_view_state(v: WorktreeView) -> void:
 		_refresh_strip()
 		_run_pending_delete()
 		_run_pending_move()
+		_run_pending_land()
 	state_changed.emit()
 
 
@@ -783,10 +787,10 @@ func _show_shelf(oid: String) -> void:
 ## Deletes worktree `path` (with `branch` and remote branch `remote` unless
 ## empty; `shelve` its changes first) from another worktree: its own view
 ## closes first, showing the previous worktree if it was the one shown.
-func _delete_worktree(path: String, force: bool, branch: String, remote: String, keep: Dictionary,
+func _delete_worktree(path: String, force: bool, branch: String, remote: String, loose: Dictionary,
 		shelve: bool) -> void:
 	_drop_worktree(path)
-	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "keep": keep,
+	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "loose": loose,
 		"shelve": shelve}
 	_run_pending_delete()
 
@@ -798,7 +802,7 @@ func _run_pending_delete() -> void:
 	var pending: Dictionary = _pending_delete
 	_pending_delete = {}
 	_active.ops().delete_worktree(String(pending["path"]), bool(pending["force"]), String(pending["branch"]),
-			String(pending["remote"]), pending["keep"] as Dictionary, bool(pending["shelve"]))
+			String(pending["remote"]), pending["loose"] as Dictionary, bool(pending["shelve"]))
 
 
 ## Moves worktree `from` to folder `to` from another worktree (`undo`: takes
@@ -824,6 +828,54 @@ func _run_pending_move() -> void:
 	var pending: Dictionary = _pending_move
 	_pending_move = {}
 	_active.ops().run_worktree_move(pending, _after_move.bind(pending))
+
+
+## Lands a worktree as `spec` says (`RepoOps.run_land`). One whose folder goes
+## closes first, showing the worktree it lands in if it was the one shown.
+func _land_worktree(spec: Dictionary) -> void:
+	var path: String = String(spec["path"])
+	var v: WorktreeView = view_for(path)
+	if v != null and v.reword_dirty():
+		v.leave_reword(_land_worktree.bind(spec))
+		return
+	var shown: bool = v != null and v == _active and _missing.is_empty()
+	if PackedStringArray(spec["parts"]).has("folder"):
+		if shown and not String(spec["site"]).is_empty():
+			show_worktree(String(spec["site"]))
+		forget_worktree(path)
+	_pending_land = spec.merged({"shown": shown})
+	_run_pending_land()
+
+
+## Runs the pending land once the shown worktree has read the worktrees and
+## branches.
+func _run_pending_land() -> void:
+	if _pending_land.is_empty() or _active == null or _active.session.worktrees().is_empty() \
+			or _active.session.branch_refs().is_empty():
+		return
+	var pending: Dictionary = _pending_land
+	_pending_land = {}
+	_active.ops().run_land(pending, _after_land.bind(pending))
+
+
+## A land ended: `done` is `RepoSession.landed`, or {} when it failed. One
+## that stopped shows where, to resolve or to commit the squash; else the
+## worktree it landed in shows when the landed one did.
+func _after_land(done: Dictionary, spec: Dictionary) -> void:
+	if done.is_empty():
+		return
+	for path: String in PackedStringArray(done["folders"]):
+		Core.forget_commit_groups(path)
+	var site: String = String(done["site"])
+	match String(done["stopped"]):
+		"conflict":
+			_on_conflicts_requested(site)
+		"squash":
+			_on_run_requested(site, String(done["target"]), func(there: RepoOps) -> void:
+				there.suggest_squash(spec["commits"], String(done["branch"]), String(done["target"])))
+		_:
+			if bool(spec["shown"]) and view_for(String(spec["path"])) == _active:
+				show_worktree(site)
 
 
 ## A move ended: `moved` is `{from, to}`, or {} when it failed. The UI state

@@ -5,7 +5,10 @@ extends ConfirmationDialog
 ## opened with `open_pick`, cherry-picking commits onto it, in the same rows:
 ## `commits → here` (a plain chip), the badges, Commit | Leave in Changes in
 ## the strategy's place, Conflicts and Commits (those the branch already has
-## dimmed and left out).
+## dimmed and left out); or, opened with `open_land`, landing a worktree:
+## `its branch → target ▾` (the target chip picks another local branch), no
+## Rebase, and Then delete with Clean up's chips (`CleanupChip`: the folder,
+## the branch, its pushed copy) while the merge would finish at once.
 ## Rows: `source ▾ → here` (the source chip picks another branch and checks
 ## again), badges with what the preview found, the strategy (Merge | Squash
 ## | Fast-forward | Rebase), the merge commit's message, then Conflicts and
@@ -32,6 +35,11 @@ signal compare_requested(target: String)
 ## Rebase with Move branches above on: Restack the current branch's stack as
 ## the box's check found (docs/STACKS.md).
 signal restack_requested()
+## Land: merge worktree `land`'s (`RepoSession.land_info`) branch into local
+## branch `target` with `strategy` (`merge`, `squash`, `ff`), then delete
+## `parts` (`folder`, `branch`, `remote`); see `start_requested` for the rest.
+signal land_requested(land: Dictionary, target: String, strategy: String, message: String, shelve: bool,
+		parts: PackedStringArray)
 
 ## A strategy segment whose hover card `make` builds (null: its plain
 ## tooltip, the reason a greyed one has).
@@ -63,6 +71,7 @@ const SHELVE_FIRST: Dictionary[String, String] = {
 	"ff": "Shelve changes and fast-forward",
 	"rebase": "Shelve changes and rebase",
 	"pick": "Shelve changes and cherry-pick",
+	"land": "Shelve changes and land",
 }
 
 var session: RepoSession = null:
@@ -151,6 +160,21 @@ var _pick_chip: PanelContainer = PanelContainer.new()
 var _pick_label: Label = Label.new()
 ## The commits listed as already on the branch, as short hashes.
 var _applied: PackedStringArray = PackedStringArray()
+## Landing: what it starts from (`RepoSession.land_info`, empty otherwise),
+## the branch it lands on, and what goes after the merge, by part.
+var _land: Dictionary = {}
+var _land_target: String = ""
+var _parts: Dictionary[String, bool] = {"folder": false, "branch": false, "remote": false}
+var _pick_icon: TextureRect = null
+## The target's chip, in the current branch's place while landing.
+var _target_button: Button = Button.new()
+var _target_row: HBoxContainer = HBoxContainer.new()
+var _target_label: Label = Label.new()
+## Then delete and its chips, by part.
+var _delete_row: HBoxContainer = HBoxContainer.new()
+var _delete_label: Label = Label.new()
+var _delete_chips: HFlowContainer = HFlowContainer.new()
+var _chips: Dictionary[String, CleanupChip] = {}
 
 
 func _ready() -> void:
@@ -171,20 +195,13 @@ func _ready() -> void:
 	_source_button.theme_type_variation = &"RefChipButton"
 	_source_button.tooltip_text = tr("Pick another branch")
 	_source_button.pressed.connect(func() -> void: _popover.open_below(_source_button, true))
-	_source_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_source_row.add_child(_source_icon)
-	_source_row.add_child(_source_label)
-	var arrow_down: TextureRect = _icon_rect(&"GuiTreeArrowDown")
-	arrow_down.texture = AppTheme.ARROW_DOWN
-	arrow_down.modulate.a = 0.6
-	_source_row.add_child(arrow_down)
-	_source_button.add_child(_source_row)
-	_source_row.minimum_size_changed.connect(_size_source)
+	_fill_chip_button(_source_button, _source_row, _source_icon, _source_label)
 	chips.add_child(_source_button)
 	_pick_chip.theme_type_variation = &"RefChip"
 	_pick_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var pick_row: HBoxContainer = HBoxContainer.new()
-	pick_row.add_child(_icon_rect(&"GitCommit"))
+	_pick_icon = _icon_rect(&"GitCommit")
+	pick_row.add_child(_pick_icon)
 	pick_row.add_child(_pick_label)
 	_pick_chip.add_child(pick_row)
 	_pick_chip.hide()
@@ -201,6 +218,13 @@ func _ready() -> void:
 	here_row.add_child(_here_label)
 	_to.add_child(here_row)
 	_head.add_child(_to)
+	_target_button.theme_type_variation = &"RefChipButton"
+	_target_button.tooltip_text = tr("Pick another branch")
+	_target_button.pressed.connect(func() -> void:
+		_popover.open_to_land(_target_button, String(_land["branch"]), _land_target))
+	_fill_chip_button(_target_button, _target_row, _icon_rect(&"GitBranch"), _target_label)
+	_target_button.hide()
+	_head.add_child(_target_button)
 	_box.add_child(_head)
 	# Checking (in the first row), or the final line under it.
 	_checking.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -256,7 +280,25 @@ func _ready() -> void:
 	_box.add_child(_commits)
 	_incoming.folded_changed.connect(_fit_later)
 	_box.add_child(_incoming)
+	_delete_label.text = tr("Then delete")
+	_delete_label.theme_type_variation = &"DimLabel"
+	_delete_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_delete_row.add_child(_delete_label)
+	_delete_chips.theme_type_variation = &"CleanupChipFlow"
+	_delete_chips.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for part: String in _parts:
+		var chip: CleanupChip = CleanupChip.new()
+		chip.focus_mode = Control.FOCUS_ALL
+		chip.focus_entered.connect(func() -> void: chip.marked = true)
+		chip.focus_exited.connect(func() -> void: chip.marked = false)
+		chip.pressed.connect(func() -> void: set_part(part, not _parts[part]))
+		_delete_chips.add_child(chip)
+		_chips[part] = chip
+	_delete_row.add_child(_delete_chips)
+	_delete_row.hide()
+	_box.add_child(_delete_row)
 	_popover.merge_chosen.connect(func(ref: Dictionary) -> void: _load(String(ref["name"]), String(ref["short"])))
+	_popover.land_chosen.connect(func(ref: Dictionary) -> void: set_land_target(String(ref["short"])))
 	add_child(_popover)
 	_apply_theme()
 
@@ -268,6 +310,7 @@ func _notification(what: int) -> void:
 		for entry: Array in STRATEGIES + PICK_STRATEGIES:
 			_segments[String(entry[0])].text = tr(String(entry[1]))
 		_compare_button.text = tr("Compare")
+		_delete_label.text = tr("Then delete")
 		if visible:
 			_render()
 
@@ -276,6 +319,7 @@ func _notification(what: int) -> void:
 ## name, or a commit), shown as `shown`; it fills in once the preview arrives.
 func open(target: String, shown: String = "") -> void:
 	_picks = PackedStringArray()
+	_land = {}
 	_strategy = "merge"
 	_wanted = String(_compared.get("strategy", "")) if String(_compared.get("target", "")) == target else ""
 	_compared = {}
@@ -289,6 +333,7 @@ func open(target: String, shown: String = "") -> void:
 ## in once the check arrives.
 func open_pick(oids: PackedStringArray, shown: String) -> void:
 	_picks = oids
+	_land = {}
 	_target = ""
 	_shown = shown
 	_compared = {}
@@ -304,6 +349,78 @@ func open_pick(oids: PackedStringArray, shown: String) -> void:
 	_render()
 	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))
 	_fit_later()
+
+
+## Opens the dialog to land a worktree (`land`: `RepoSession.land_info`) on
+## the branch it names; it fills in once the preview arrives.
+func open_land(land: Dictionary) -> void:
+	_picks = PackedStringArray()
+	_land = land
+	_compared = {}
+	_wanted = ""
+	# What would leave something behind to look at stays, unless asked for.
+	var clear: bool = int(land["changed"]) == 0 and int(land["stacked"]) == 0 and not bool(land["locked"])
+	_parts = {"folder": clear, "branch": clear, "remote": false}
+	set_land_target(String(land["target"]))
+	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))
+	_fit_later()
+
+
+## Whether the dialog lands a worktree (opened with `open_land`).
+func is_landing() -> bool:
+	return not _land.is_empty()
+
+
+## Lands on local branch `target` instead, and checks again.
+func set_land_target(target: String) -> void:
+	_land_target = target
+	_strategy = "merge"
+	_load("refs/heads/" + String(_land["branch"]), String(_land["branch"]))
+
+
+func land_target() -> String:
+	return _land_target
+
+
+## Turns part `part` (`folder`, `branch`, `remote`) of Then delete on or
+## off. git deletes no branch that is checked out: the branch goes only with
+## the folder.
+func set_part(part: String, on: bool) -> void:
+	_parts[part] = on
+	if part == "folder" and not on:
+		_parts["branch"] = false
+	elif part == "branch" and on:
+		_parts["folder"] = true
+	_render()
+
+
+## The parts that go after the merge, in order; none while the merge stops
+## first (conflicts, or a squash to commit).
+func land_parts() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if not _land_stops():
+		for part: String in _parts:
+			if _parts[part] and _has_part(part):
+				out.append(part)
+	return out
+
+
+## Then delete's chips as text (for tests and screenshots).
+func part_texts() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if _delete_row.visible:
+		for part: String in _chips:
+			if _chips[part].visible:
+				out.append(_chips[part].text())
+	return out
+
+
+func part_chip(part: String) -> CleanupChip:
+	return _chips[part]
+
+
+func target_button() -> Button:
+	return _target_button
 
 
 ## Whether the dialog cherry-picks (opened with `open_pick`).
@@ -340,7 +457,12 @@ func _load(target: String, shown: String) -> void:
 	_stack_check = {}
 	_stack_job = -1
 	_stack_box.set_pressed_no_signal(true)
-	_preview_job = session.load_merge_preview(target) if session != null else -1
+	if session == null:
+		_preview_job = -1
+	elif is_landing():
+		_preview_job = session.load_land_preview(String(_land["path"]), _land_target)
+	else:
+		_preview_job = session.load_merge_preview(target)
 	if _preview_job < 0:
 		_failure = tr("This cannot be merged")
 	_render()
@@ -436,7 +558,10 @@ func message_edit() -> TextEdit:
 	return _message
 
 
+## The branch merged into: the current one, or the one landed on.
 func _here() -> String:
+	if is_landing():
+		return _land_target
 	var branch: String = session.current_branch() if session != null else ""
 	return branch if not branch.is_empty() else tr("this commit")
 
@@ -444,7 +569,10 @@ func _here() -> String:
 func _on_preview(target: String) -> void:
 	if not visible or target != _target or not _preview.is_empty():
 		return
-	_preview = session.merge_preview()
+	var found: Dictionary = session.merge_preview()
+	if String(found.get("into", "")) != (_land_target if is_landing() else ""):
+		return
+	_preview = found
 	_message.text = String(_preview.get("message", ""))
 	_strategy = "ff" if bool(_preview.get("can_ff", false)) else "merge"
 	_render()
@@ -576,10 +704,15 @@ func _card_fact(id: String) -> String:
 
 func _render_rows() -> void:
 	var picking: bool = not _picks.is_empty()
-	_source_button.visible = not picking
-	_pick_chip.visible = picking
+	var landing: bool = is_landing()
+	_source_button.visible = not picking and not landing
+	_pick_chip.visible = picking or landing
+	_pick_icon.texture = AppTheme.icon(&"GitBranch" if landing else &"GitCommit")
+	_to.visible = not landing
+	_target_button.visible = landing
+	_delete_row.visible = false
 	for entry: Array in STRATEGIES:
-		_segments[String(entry[0])].visible = not picking
+		_segments[String(entry[0])].visible = not picking and not (landing and String(entry[0]) == "rebase")
 	for entry: Array in PICK_STRATEGIES:
 		_segments[String(entry[0])].visible = picking
 	if picking:
@@ -592,6 +725,11 @@ func _render_rows() -> void:
 	_source_label.text = _shown
 	_source_icon.texture = AppTheme.icon(_ref_icon(_target))
 	_here_label.text = into
+	if landing:
+		title = tr("Land %s") % _shown
+		_pick_label.text = _shown
+		_pick_chip.tooltip_text = String(_land["path"])
+		_target_label.text = into
 	var ok: Button = get_ok_button()
 	ok.visible = true
 	cancel_button_text = tr("Cancel")
@@ -601,7 +739,7 @@ func _render_rows() -> void:
 	var up_to_date: bool = bool(_preview.get("up_to_date", false))
 	var final: bool = not _failure.is_empty() or up_to_date
 	# Only with something to merge (and once that is known).
-	_compare_button.visible = not checking and not final
+	_compare_button.visible = not checking and not final and not landing
 	_checking.visible = checking
 	_set_spinning(checking)
 	_final.visible = final
@@ -620,7 +758,7 @@ func _render_rows() -> void:
 		_message.visible = false
 		_conflicts.visible = false
 		_commits.visible = false
-		ok.text = tr("Merge")
+		ok.text = tr("Land") if landing else tr("Merge")
 		ok.icon = AppTheme.icon(&"GitMerge")
 		ok.disabled = true
 		ok.tooltip_text = tr("Checking for conflicts…")
@@ -649,7 +787,8 @@ func _render_rows() -> void:
 	if _segments[_strategy].disabled:
 		_strategy = "merge"
 		rebasing = false
-		title = tr("Merge into %s") % into
+		if not landing:
+			title = tr("Merge into %s") % into
 		_set_route_tooltip("")
 	_show_strategy()
 	if rebasing:
@@ -668,7 +807,9 @@ func _render_rows() -> void:
 	else:
 		_add_badge(&"GitConflict", tr("Conflicts"), &"error")
 	_add_badge(&"FileList", _files(int(p["file_count"])), &"neutral")
-	if not overlap.is_empty():
+	if landing:
+		_add_land_badges()
+	if not overlap.is_empty() and not (landing and land_site().is_empty()):
 		_add_badge(&"StatusWarning", tr("%d shelved") % overlap.size(), &"warning",
 				tr("The merge would overwrite these local changes. They go on a shelf first and come back after a clean merge; if it conflicts, they stay on the shelf until it is finished.")
 				+ "\n" + "\n".join(overlap))
@@ -693,12 +834,96 @@ func _render_rows() -> void:
 			ok.text = tr("Squash and resolve…") if with_conflicts else tr("Squash %s") % _commits_text(count)
 		"ff":
 			ok.text = tr("Fast-forward %s") % into
-	if not overlap.is_empty():
+	if landing:
+		_render_land(ok)
+	elif not overlap.is_empty():
 		ok.text = tr(String(SHELVE_FIRST[_strategy]))
 	ok.icon = AppTheme.icon(_icon_of(_strategy))
 	ok.disabled = false
 	ok.tooltip_text = ""
+	if landing:
+		ok.tooltip_text = _land_block()
+		ok.disabled = not ok.tooltip_text.is_empty()
 	_fit_later()
+
+
+## The worktree that has the target checked out (`RepoSession.worktrees`),
+## where the merge runs, or {}: the landing one switches to it.
+func land_site() -> Dictionary:
+	for wt: Dictionary in session.worktrees():
+		if String(wt["branch"]) == _land_target and not bool(wt["detached"]) and not bool(wt["prunable"]):
+			return wt
+	return {}
+
+
+## Why it can't land on the target now, or "".
+func _land_block() -> String:
+	var site: Dictionary = land_site()
+	if String(site.get("operation", "")).is_empty():
+		return ""
+	return tr("Finish what is in progress in %s first") % String(site["name"])
+
+
+## Whether the merge stops before anything is deleted.
+func _land_stops() -> bool:
+	var conflicts: Array = _preview.get("conflicts", [])
+	return _strategy == "squash" or (not conflicts.is_empty() and _strategy != "ff")
+
+
+func _has_part(part: String) -> bool:
+	return part != "remote" or not String(_land["remote"]).is_empty()
+
+
+## Landing's own badges: files left out of it, and a target its remote is
+## ahead of (as last fetched).
+func _add_land_badges() -> void:
+	var changed: int = int(_land["changed"])
+	if changed > 0:
+		var left_out: String = tr("Files with changes in %s are not part of what lands.") % String(_land["path"])
+		if land_site().is_empty():
+			left_out += "\n" + tr("No worktree has %s: this one switches to it, and its changes come along.") % _land_target
+		_add_badge(&"StatusWarning", tr("%d not committed") % changed, &"warning", left_out)
+	for ref: Dictionary in session.branch_refs():
+		if String(ref["kind"]) == "branch" and String(ref["short_name"]) == _land_target and int(ref["behind"]) > 0:
+			_add_badge(&"GitBehind", tr("%d behind %s") % [int(ref["behind"]), String(ref["upstream"])], &"warning",
+					tr("As last fetched. Landing does not pull."))
+	var why: String = _land_block()
+	if not why.is_empty():
+		_add_badge(&"StatusWarning", why, &"error")
+
+
+## Then delete's chips, and the button's text once nothing stops the merge.
+func _render_land(ok: Button) -> void:
+	var overlap: PackedStringArray = _preview["overlap"]
+	var shelving: bool = not overlap.is_empty() and not land_site().is_empty()
+	var stops: bool = _land_stops()
+	_delete_row.visible = not stops
+	# A folder that stays ends up on the target.
+	_note.visible = land_site().is_empty() and (stops or not _parts["folder"])
+	_note.text = tr("%s switches to %s") % [String(_land["path"]).get_file(), _land_target]
+	if stops:
+		if shelving:
+			ok.text = tr(String(SHELVE_FIRST[_strategy]))
+		return
+	var path: String = String(_land["path"])
+	var changed: int = int(_land["changed"])
+	var stacked: int = int(_land["stacked"])
+	var folder: PackedStringArray = PackedStringArray()
+	if changed > 0:
+		folder.append((tr("%d shelved") if _parts["folder"] else tr("%d changed")) % changed)
+	if bool(_land["locked"]):
+		folder.append(tr("locked"))
+	_chips["folder"].setup("folder", path.get_file(), "", " · ".join(folder), path)
+	_chips["branch"].setup("branch", _shown, "", tr("%d stacked on it") % stacked if stacked > 0 else "", _shown)
+	_chips["remote"].setup("remote", String(_land["remote"]), "", "", String(_land["remote"]))
+	var width: float = float(get_theme_constant(&"width", THEME_TYPE)) - _delete_label.get_combined_minimum_size().x \
+			- float(_delete_row.get_theme_constant(&"separation"))
+	for part: String in _chips:
+		_chips[part].visible = _has_part(part)
+		_chips[part].on = _parts[part]
+		_chips[part].fit(width)
+	ok.text = tr(SHELVE_FIRST["land"]) if shelving else tr("Land") if land_parts().is_empty() \
+			else tr("Land and delete")
 
 
 ## Why Rebase cannot be picked for preview `p`, or "".
@@ -920,6 +1145,10 @@ func _start() -> void:
 	var overlap: PackedStringArray = _preview.get("overlap", PackedStringArray())
 	var message: String = _message.text if _strategy == "merge" else ""
 	var shelve: bool = session.change_count() > 0 if _strategy == "rebase" else not overlap.is_empty()
+	if is_landing():
+		if _land_block().is_empty():
+			land_requested.emit(_land, _land_target, _strategy, message, shelve, land_parts())
+		return
 	if stack_moving():
 		restack_requested.emit()
 		return
@@ -1175,13 +1404,26 @@ func _set_spinning(on: bool) -> void:
 		_spinner.rotation = 0.0
 
 
-## The source chip's size follows its row (icon, name, ▾).
-func _size_source() -> void:
-	var box: StyleBox = _source_button.get_theme_stylebox(&"normal")
-	var inner: Vector2 = _source_row.get_combined_minimum_size()
-	_source_button.custom_minimum_size = inner + box.get_minimum_size()
-	_source_row.position = Vector2(box.get_margin(SIDE_LEFT), box.get_margin(SIDE_TOP))
-	_source_row.size = inner
+## Fills a chip that opens a list: `icon`, `label` and ▾ in `row`.
+func _fill_chip_button(button: Button, row: HBoxContainer, icon: TextureRect, label: Label) -> void:
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(icon)
+	row.add_child(label)
+	var arrow_down: TextureRect = _icon_rect(&"GuiTreeArrowDown")
+	arrow_down.texture = AppTheme.ARROW_DOWN
+	arrow_down.modulate.a = 0.6
+	row.add_child(arrow_down)
+	button.add_child(row)
+	row.minimum_size_changed.connect(_size_chip.bind(button, row))
+
+
+## Such a chip's size follows its row.
+func _size_chip(button: Button, row: HBoxContainer) -> void:
+	var box: StyleBox = button.get_theme_stylebox(&"normal")
+	var inner: Vector2 = row.get_combined_minimum_size()
+	button.custom_minimum_size = inner + box.get_minimum_size()
+	row.position = Vector2(box.get_margin(SIDE_LEFT), box.get_margin(SIDE_TOP))
+	row.size = inner
 
 
 func _fit_later() -> void:
@@ -1202,14 +1444,15 @@ func _apply_theme() -> void:
 	_head.add_theme_constant_override(&"h_separation", gap)
 	_head.add_theme_constant_override(&"v_separation", gap)
 	var chip_size: int = get_theme_font_size(&"chip_font_size", THEME_TYPE)
-	for label: Label in [_source_label, _here_label, _pick_label]:
+	for label: Label in [_source_label, _here_label, _pick_label, _target_label]:
 		label.add_theme_font_size_override(&"font_size", chip_size)
 	var rows: int = get_theme_constant(&"list_rows", THEME_TYPE)
 	var row_height: int = get_theme_constant(&"row_height", THEME_TYPE)
 	for section: MergeSection in [_conflicts, _commits, _incoming]:
 		section.max_height = float(rows * row_height)
 		section.row_height = float(row_height)
-	_size_source()
+	_size_chip(_source_button, _source_row)
+	_size_chip(_target_button, _target_row)
 
 
 func _icon_rect(icon: StringName) -> TextureRect:

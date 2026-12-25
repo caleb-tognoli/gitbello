@@ -174,7 +174,8 @@ func _check_deletes() -> void:
 	expect_eq(_asked(), "Unsaved edits|Discard|Cancel|Save: a.txt", "deleting it asks")
 	_answer("ok")
 	expect(await wait_until(func() -> bool: return form.visible), "saved, the form opens")
-	expect_eq(form.item_facts("shelve"), PackedStringArray(["1 file"]), "and offers to shelve the saved file")
+	expect("1 changed file" in form.item_facts("folder"), "and names the saved file: %s" % [form.item_facts("folder")])
+	expect_eq(form.get_ok_button().text, "Shelve and delete", "to be shelved")
 	form.hide()
 
 	await _type_in_search(".gitignore", "tmp")
@@ -182,7 +183,7 @@ func _check_deletes() -> void:
 	expect_eq(_asked(), "Unsaved edits|Discard|Cancel|Save: .gitignore", "deleting its branch asks")
 	_answer("ok")
 	expect(await wait_until(func() -> bool: return form.visible), "saved, the form opens")
-	expect_eq(form.item_facts("shelve"), PackedStringArray(["2 files"]), "with both files")
+	expect("2 changed files" in form.item_facts("folder"), "with both files: %s" % [form.item_facts("folder")])
 	expect(form.submit(), "delete submitted")
 	expect(await wait_until(func() -> bool: return "\n".join(_main.toasts().toast_names()).contains("2 files shelved")),
 			"the toast says they are shelved: %s" % [_main.toasts().toast_names()])

@@ -219,7 +219,7 @@ impl Runtime {
 
 /// The worktree (folder still there) that has `full` (`refs/heads/x`)
 /// checked out.
-fn checked_out_in<'a>(worktrees: &'a [Worktree], full: &str) -> Option<&'a Worktree> {
+pub(super) fn checked_out_in<'a>(worktrees: &'a [Worktree], full: &str) -> Option<&'a Worktree> {
     worktrees
         .iter()
         .find(|w| w.branch.as_deref() == Some(full) && w.prunable.is_none() && !w.bare)

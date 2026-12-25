@@ -221,7 +221,7 @@ func _build() -> void:
 				"code": String(file["code"])})
 	if files.size() == 1 and not as_commits:
 		_form.add_item("file", files[0]["icon"], files[0]["text"], true, true, files[0]["facts"], false,
-				files[0]["tooltip"], "", "", files[0]["code"])
+				files[0]["tooltip"], files[0]["code"])
 	else:
 		_form.add_items(files, MAX_ROWS)
 	var block: String = _commits_block() if as_commits else ""

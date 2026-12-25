@@ -59,6 +59,14 @@ const SSH_OFFLINE_WORDS: PackedStringArray = ["copy", "open_terminal", "next", "
 	"clone", "add_existing", "scan", "create", "init", "open_ssh", "rows", "refresh"]
 ## Where Help → What's new and Report an issue go.
 const PROJECT_URL: String = "https://github.com/caleb-tognoli/gitbello"
+## Why a worktree can't land, by `RepoSession.land_info`'s block.
+const LAND_BLOCKS: Dictionary[String, String] = {
+	"missing": "Worktree folder is missing",
+	"detached": "No branch checked out",
+	"operation": "Finish what is in progress there first",
+	"merged": "Already merged",
+	"no_target": "No other branches",
+}
 
 var _pages: Array[RepoTab] = []
 var _current: int = -1
@@ -3301,6 +3309,11 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			func() -> void: current_page().ops().undo_clean_up(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and session.call().newest_undo() == "cleanup",
 			_says("Nothing to undo"))
+	# A landed worktree, but for its folder.
+	Actions.register(&"worktree.undo_land", "Undo land", "Worktrees",
+			func() -> void: current_page().ops().undo_land(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and session.call().newest_undo() == "land",
+			_says("Nothing to undo"))
 	# A replace in Search's files, undone from any view.
 	Actions.register(&"search.undo_replace", "Undo replace in files", "Search",
 			func() -> void: current_view().search().undo_replace(), PackedStringArray(),
@@ -3318,7 +3331,7 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
 		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move",
 		"search_replace": &"search.undo_replace", "delete_group": &"changes.undo_delete_group",
-		"cleanup": &"repo.undo_clean_up"}
+		"cleanup": &"repo.undo_clean_up", "land": &"worktree.undo_land"}
 	var labels: Dictionary[String, String] = {
 		"overwrite": "Undo overwrite", "recreate": "Undo recreate",
 		"discard": "Undo discard", "apply_patch": "Undo apply patch",
@@ -3326,7 +3339,7 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
 		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree",
 		"search_replace": "Undo replace in files", "delete_group": "Undo delete group",
-		"cleanup": "Undo clean up"}
+		"cleanup": "Undo clean up", "land": "Undo land"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
@@ -3355,7 +3368,7 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			return &"edit.undo" if newest.call() == kind_name else &""
 
 
-## Worktree actions: the new-task flow, and a chip's show, open, lock,
+## Worktree actions: the new-task flow, and a chip's show, open, land, lock,
 ## move, locate and remove.
 func _register_worktree_actions() -> void:
 	var is_ready: Callable = func() -> bool:
@@ -3414,6 +3427,16 @@ func _register_worktree_actions() -> void:
 			func() -> void: ops.call().unlock_worktree(String(worktree.call()["path"])), PackedStringArray(),
 			func() -> bool: return bool(worktree.call().get("locked", false)),
 			func() -> String: return _or(_repo_block(), "Not locked"))
+	var land_block: Callable = func() -> String:
+		var wt: Dictionary = worktree.call()
+		return String(current_page().session.land_info(String(wt["path"])).get("block", "")) if not wt.is_empty() else "none"
+	Actions.register(&"worktree.land", "Land…", "Worktrees",
+			func() -> void: ops.call().land_worktree(String(worktree.call()["path"])), PackedStringArray(),
+			func() -> bool: return String(land_block.call()).is_empty(),
+			func() -> String:
+				if bool(worktree.call().get("is_main", false)):
+					return "The main worktree can't land"
+				return LAND_BLOCKS.get(land_block.call(), _or(_repo_block(), "Select a worktree")))
 	# A missing worktree's Delete… forgets it (its folder is already gone).
 	Actions.register(&"worktree.remove", "Delete…", "Worktrees",
 			func() -> void: ops.call().remove_worktree(worktree.call()), PackedStringArray(),
@@ -3461,6 +3484,7 @@ func _register_worktree_actions() -> void:
 	# show by turns, and Locate… takes Move…'s place while the folder is missing.
 	var not_main: Callable = func() -> bool: return not bool(worktree.call().get("is_main", false))
 	Actions.set_visible(&"worktree.remove", not_main)
+	Actions.set_visible(&"worktree.land", not_main)
 	Actions.set_visible(&"worktree.move", func() -> bool:
 		return not_main.call() and not bool(worktree.call().get("prunable", false)))
 	Actions.set_visible(&"worktree.locate", func() -> bool:

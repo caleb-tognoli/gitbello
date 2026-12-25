@@ -318,6 +318,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"worktree.show_in_file_manager": &"Folder",
 	&"worktree.copy_path": &"ActionCopy",
 	&"worktree.lock": &"Lock",
+	&"worktree.land": &"GitMerge",
+	&"worktree.undo_land": &"Undo",
 	&"worktree.pin": &"Pin",
 	&"worktree.unpin": &"Pin",
 	&"worktree.move": &"Rename",
