@@ -168,7 +168,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
     ("src/runtime/commit_groups.rs", &["commit_groups"]),
     ("src/runtime/files_view/", &["files_view"]),
-    ("src/runtime/finished.rs", &["worktrees"]),
+    ("src/runtime/finished.rs", &["siblings", "worktrees"]),
     ("src/runtime/home.rs", &["library", "ssh_hosts"]),
     (
         "src/runtime/history_filter.rs",

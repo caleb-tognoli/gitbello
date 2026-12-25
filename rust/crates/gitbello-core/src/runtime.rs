@@ -119,6 +119,7 @@ mod restack;
 mod search_replace;
 mod shelf_ops;
 mod shelve_lines;
+mod siblings;
 mod ssh_hosts;
 mod stack;
 mod stream;
@@ -190,7 +191,6 @@ use files_view::{files_after_refs, files_after_status};
 pub use files_view::{FilesView, FILES_VIEW_JOB_LABEL};
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
-use finished::submit_finished_scan;
 pub use finished::FINISHED_SCAN_JOB_LABEL;
 use folded::fold_rules;
 pub use folded::FoldedSettings;
@@ -255,6 +255,7 @@ pub use shelf_ops::{
     MovedShelf, MAX_SHELF_OPS_UNDO, MOVE_SHELF_JOB_LABEL, MOVE_SHELVES_JOB_LABEL,
     OLD_SHELF_SECONDS, UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
 };
+pub use siblings::BADGE_JOB_LABEL;
 pub use ssh_hosts::{
     form_location, host_state, SshCheck, SshFolder, SshOutput, SSH_CHECK_JOB_LABEL,
     SSH_FOLDERS_JOB_LABEL, SSH_FOLDER_JOB_LABEL, SSH_LANE_JOB_LABEL, SSH_TRUST_JOB_LABEL,
@@ -1369,9 +1370,6 @@ pub struct RepoState {
     /// [`Selection::line_states`] of the Changes diff, per line.
     diff_picks: Vec<PickState>,
     worktree_badges: HashMap<PathBuf, Badge>,
-    /// Badges other open worktrees set from their own status since the last
-    /// read of every badge started: that read may be older.
-    badges_meanwhile: HashMap<PathBuf, Badge>,
     diff: Option<DiffState>,
     /// The Changes diff's file being edited (see [`draft`]).
     draft: Option<DraftSlot>,
@@ -1564,7 +1562,6 @@ impl RepoState {
             amend: None,
             diff_picks: Vec::new(),
             worktree_badges: HashMap::new(),
-            badges_meanwhile: HashMap::new(),
             diff: None,
             draft: None,
             save_undo: Vec::new(),
@@ -3206,6 +3203,8 @@ pub struct Runtime {
     config: Config,
     config_path: Option<PathBuf>,
     repos: HashMap<PathBuf, RepoState>,
+    /// What the open worktrees of a repository read once for all of them.
+    shared: siblings::Shared,
     /// The action log's version last reported.
     log_seen: u64,
     git_log: git_log::GitLogView,
@@ -3319,9 +3318,22 @@ impl Runtime {
         scheduler.set_actions(runner.log().actions().clone(), git_log::is_action);
         let scheduler = Arc::new(scheduler);
         let weak: Weak<JobScheduler> = Arc::downgrade(&scheduler);
+        let shared = siblings::Shared::default();
+        let lists_wanted = shared.lists_wanted();
         let (watcher, watch_error) =
             match RepoWatcher::new(backend.clone(), DEFAULT_DEBOUNCE, move |repo, set| {
-                if let Some(scheduler) = weak.upgrade() {
+                // The worktree list is read once per repository, and the
+                // badges have watches of their own (`siblings`).
+                if set.contains(RefreshKind::Worktrees) {
+                    lists_wanted
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(repo.to_path_buf());
+                }
+                let set = set
+                    .without(RefreshKind::Worktrees)
+                    .without(RefreshKind::WorktreeBadges);
+                if let Some(scheduler) = weak.upgrade().filter(|_| !set.is_empty()) {
                     scheduler.request_refresh(repo, set);
                 }
             }) {
@@ -3338,6 +3350,7 @@ impl Runtime {
             config,
             config_path,
             repos: HashMap::new(),
+            shared,
             log_seen: 0,
             git_log: git_log::GitLogView::default(),
             diff_generation: 0,
@@ -3850,6 +3863,7 @@ impl Runtime {
         if self.repos.contains_key(&key) {
             return key;
         }
+        self.stop_reading_badge(&key);
         let mut state = RepoState::new(key.clone());
         state.tree_modes = self.config.file_tree;
         let ssh = crate::ssh::Location::is_ssh(&key);
@@ -3893,6 +3907,7 @@ impl Runtime {
 
     /// Closes a repository: cancels its jobs, stops watching, drops its state.
     pub fn close(&mut self, key: &Path) {
+        self.sibling_closing(key);
         self.scheduler.cancel_repo(key);
         if let Some(watcher) = &self.watcher {
             watcher.unwatch(key);
@@ -3908,7 +3923,11 @@ impl Runtime {
             .filter(|s| s.is_ready() && !s.missing)
         {
             state.host_stamps.forget();
-            self.scheduler.request_refresh(key, kinds);
+            self.scheduler
+                .request_refresh(key, kinds.without(RefreshKind::WorktreeBadges));
+            if kinds.contains(RefreshKind::WorktreeBadges) {
+                self.refresh_badges(key, false);
+            }
         }
     }
 
@@ -3928,6 +3947,7 @@ impl Runtime {
     /// The window regained focus: refresh `key` in case file events were missed.
     pub fn on_focus(&mut self, key: &Path) {
         self.refresh(key, RefreshSet::on_focus());
+        self.refresh_badges(key, true);
         // The global config is not watched.
         if self
             .repos
@@ -6056,22 +6076,22 @@ impl Runtime {
     pub fn worktree_op(&self, key: &Path, op: WorktreeOp) -> Option<JobId> {
         self.repos.get(key).filter(|s| s.is_ready())?;
         let leftovers = self.leftover_worktrees.clone();
-        Some(self.scheduler.submit(JobSpec::write(
-            key,
-            op.label(),
-            worktree_refresh(),
-            move |ctx| {
-                ctx.about(op.object());
-                let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
-                match &op {
-                    WorktreeOp::Remove { path, force } => {
-                        remove_worktree(backend, repo, path, *force, &leftovers, cancel)
-                    }
-                    _ => backend.worktree_op(repo, &op, cancel),
+        let gone = match &op {
+            WorktreeOp::Remove { path, .. } => vec![path.clone()],
+            _ => Vec::new(),
+        };
+        let job = JobSpec::write(key, op.label(), worktree_refresh(), move |ctx| {
+            ctx.about(op.object());
+            let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
+            match &op {
+                WorktreeOp::Remove { path, force } => {
+                    remove_worktree(backend, repo, path, *force, &leftovers, cancel)
                 }
-                .map(|()| JobOutput::Done)
-            },
-        )))
+                _ => backend.worktree_op(repo, &op, cancel),
+            }
+            .map(|()| JobOutput::Done)
+        });
+        Some(self.submit_releasing(gone, job))
     }
 
     /// Cancels a queued or running job (a fetch, pull or push, say).
@@ -6310,6 +6330,7 @@ impl Runtime {
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
         self.run_polls();
+        self.advance_siblings(&mut out);
         self.open_on_hosts();
         self.advance_host_copies(&mut out);
         self.advance_stacks();
@@ -6355,9 +6376,15 @@ impl Runtime {
                 state.writes_done += 1;
             }
         }
+        if matches!(kind, EventKind::Finished(_) | EventKind::Cancelled) {
+            self.end_release(job);
+        }
         let Some(kind) = apply_avatar(self, &label, kind, out) else {
             return;
         };
+        if self.apply_sibling_event(job, &label, &kind, &repo, out) {
+            return;
+        }
         if self.apply_identity_event(job, &label, &kind, &repo, out)
             || self.apply_profile_event(job, &repo, &label, &kind, out)
         {
@@ -6575,7 +6602,8 @@ impl Runtime {
                     state.paths = Some(paths);
                     state.fold = Arc::new(fold_rules(&self.config, &self.library, state));
                     state.counts = Arc::new(self.config.change_counts.rules());
-                    self.scheduler.request_refresh(&repo, RefreshSet::all());
+                    let first = RefreshSet::all().without(RefreshKind::WorktreeBadges);
+                    self.scheduler.request_refresh(&repo, first);
                     folded::submit_generated_scan(&self.scheduler, state);
                     submit_head_info(&self.scheduler, &repo);
                     identity::submit_identity(&self.scheduler, &repo);
@@ -6829,17 +6857,6 @@ impl Runtime {
                     });
                 }
                 _ => {}
-            }
-            return;
-        }
-        if label == FINISHED_SCAN_JOB_LABEL {
-            if let EventKind::Finished(Ok(JobOutput::Finished(list))) = kind {
-                if state.set_finished(list) {
-                    out.push(RuntimeEvent::Updated {
-                        repo,
-                        kind: RefreshKind::Worktrees,
-                    });
-                }
             }
             return;
         }
@@ -7103,9 +7120,21 @@ impl Runtime {
             return;
         }
         if let Some(refresh) = RefreshKind::from_label(&label) {
-            if refresh == RefreshKind::WorktreeBadges && matches!(kind, EventKind::Started) {
-                state.badges_meanwhile.clear();
+            if refresh == RefreshKind::WorktreeBadges {
+                if matches!(kind, EventKind::Finished(Ok(_))) {
+                    self.badges_after_job(&repo);
+                }
+                return;
             }
+            // What the repository's other open worktrees take from this one.
+            let list = match &kind {
+                EventKind::Finished(Ok(JobOutput::Worktrees(list))) => Some(list.clone()),
+                _ => None,
+            };
+            let own_badge = matches!(refresh, RefreshKind::Status | RefreshKind::Operation)
+                && matches!(kind, EventKind::Finished(Ok(_)));
+            let scan = matches!(refresh, RefreshKind::Refs | RefreshKind::Worktrees)
+                && matches!(kind, EventKind::Finished(Ok(_)));
             if refresh == RefreshKind::Status
                 && matches!(kind, EventKind::Finished(_) | EventKind::Cancelled)
             {
@@ -7148,9 +7177,6 @@ impl Runtime {
                     if refresh == RefreshKind::Refs || head_moved {
                         submit_local_only(&self.scheduler, state);
                     }
-                    if matches!(refresh, RefreshKind::Refs | RefreshKind::Worktrees) {
-                        submit_finished_scan(&self.scheduler, state);
-                    }
                     if refresh == RefreshKind::Status {
                         state.host_stamps.forget();
                         state.streams.changes_reload = true;
@@ -7183,62 +7209,28 @@ impl Runtime {
                         self.diff_generation += 1;
                         after_status_conflicts(&self.scheduler, state, self.diff_generation);
                     }
-                    let common = state.paths.as_ref().map(|p| p.common_dir.clone());
-                    let toplevel = state.toplevel.clone();
-                    let badge = state
-                        .status
-                        .as_ref()
-                        .map(|s| Badge::new(Some(s), state.operation));
-                    // Other open worktrees of this repository show this one's
-                    // badge: set it from this status rather than reading the
-                    // status of every worktree again.
-                    if refresh == RefreshKind::Status {
-                        for (key, other) in self.repos.iter_mut() {
-                            let sibling = *key != repo
-                                && other.paths.as_ref().map(|p| &p.common_dir) == common.as_ref()
-                                && other.worktrees.as_ref().is_some_and(|w| w.len() > 1);
-                            if !sibling {
-                                continue;
-                            }
-                            let entry = toplevel.as_deref().and_then(|top| {
-                                let top = normalize(top);
-                                other
-                                    .worktree_badges
-                                    .iter_mut()
-                                    .find(|(path, _)| normalize(path) == top)
-                            });
-                            match (entry, &badge) {
-                                (Some((path, old)), Some(badge)) => {
-                                    other.badges_meanwhile.insert(path.clone(), badge.clone());
-                                    if old != badge {
-                                        *old = badge.clone();
-                                        out.push(RuntimeEvent::Updated {
-                                            repo: key.clone(),
-                                            kind: RefreshKind::WorktreeBadges,
-                                        });
-                                    }
-                                }
-                                _ => {
-                                    let badges =
-                                        RefreshSet::EMPTY.with(RefreshKind::WorktreeBadges);
-                                    self.scheduler.request_refresh(key, badges);
-                                }
-                            }
-                        }
-                    }
                     out.push(RuntimeEvent::Updated {
-                        repo,
+                        repo: repo.clone(),
                         kind: refresh,
                     });
                 }
                 EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
                     out.push(RuntimeEvent::RefreshFailed {
-                        repo,
+                        repo: repo.clone(),
                         kind: refresh,
                         error,
                     });
                 }
                 _ => {}
+            }
+            if let Some(list) = list {
+                self.share_worktrees(&repo, job, &list, out);
+            }
+            if own_badge {
+                self.share_own_badge(&repo, out);
+            }
+            if scan {
+                self.scan_finished(&repo);
             }
             return;
         }
@@ -7642,12 +7634,6 @@ fn refresh_unchanged(state: &RepoState, output: &JobOutput) -> bool {
             state.operation.is_some() == details.is_some() && state.operation_details == *details
         }
         JobOutput::Stashes(stashes) => state.stashes.as_ref() == Some(stashes),
-        JobOutput::WorktreeBadges(badges) => {
-            badges.len() == state.worktree_badges.len()
-                && badges
-                    .iter()
-                    .all(|(path, badge)| state.worktree_badges.get(path) == Some(badge))
-        }
         _ => false,
     }
 }
@@ -7716,14 +7702,6 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
                 .shelf_files
                 .retain(|oid, _| live.contains(oid.as_str()));
             state.stashes = Some(stashes);
-        }
-        JobOutput::WorktreeBadges(badges) => {
-            state.worktree_badges = badges.into_iter().collect();
-            for (path, badge) in state.badges_meanwhile.drain() {
-                if let Some(old) = state.worktree_badges.get_mut(&path) {
-                    *old = badge;
-                }
-            }
         }
         JobOutput::Opened { .. }
         | JobOutput::Cleanup(_)
@@ -9910,10 +9888,10 @@ mod refresh_order_tests {
         assert!(rt.repo(&key).is_some_and(|s| s.refs().is_some()));
     }
 
-    /// A read of every worktree's badge that started before another open
-    /// worktree's own status landed may hold that one's older badge.
+    /// An open worktree's badge comes from its own status and operation, in
+    /// every sibling, with no read of its own.
     #[test]
-    fn a_slow_badge_read_keeps_the_badges_set_meanwhile() {
+    fn an_open_worktree_gives_its_siblings_its_badge() {
         let mut rt = Runtime::new(Config::default(), None).expect("git");
         let (main, linked) = (PathBuf::from("badges-main"), PathBuf::from("badges-linked"));
         for key in [&main, &linked] {
@@ -9940,32 +9918,40 @@ mod refresh_order_tests {
             );
             rt.repos.insert(key.clone(), state);
         }
-        let read = || {
-            let clean = |path: &PathBuf| (path.clone(), Badge::default());
-            JobOutput::WorktreeBadges([&main, &linked].map(clean).into())
-        };
-        let started = |job| Event {
-            kind: EventKind::Started,
-            ..landed(&main, job, RefreshKind::WorktreeBadges, JobOutput::Done)
-        };
-        let changed = |rt: &Runtime| {
+        let badge = |rt: &Runtime| {
             let badge = rt.repo(&main).and_then(|s| s.worktree_badge(&linked));
-            badge.map(|b| b.changed)
+            badge.map(|b| (b.changed, b.operation.is_some()))
+        };
+        let told = |out: &[RuntimeEvent]| {
+            let badges = |e: &&RuntimeEvent| matches!(e, RuntimeEvent::Updated { repo, kind: RefreshKind::WorktreeBadges } if *repo == main);
+            out.iter().filter(badges).count()
         };
         let mut out = Vec::new();
-        let kind = RefreshKind::WorktreeBadges;
-        rt.apply(landed(&main, 1, kind, read()), &mut out);
-
-        rt.apply(started(2), &mut out);
         let edited = status(&["a.txt"]);
-        rt.apply(landed(&linked, 3, RefreshKind::Status, edited), &mut out);
-        assert_eq!(changed(&rt), Some(1), "from its own status");
-        rt.apply(landed(&main, 2, kind, read()), &mut out);
-        assert_eq!(changed(&rt), Some(1), "the older read does not undo it");
+        rt.apply(landed(&linked, 1, RefreshKind::Status, edited), &mut out);
+        assert_eq!(badge(&rt), Some((1, false)), "from its own status");
+        assert_eq!(told(&out), 1);
 
-        // One that starts later is newer.
-        rt.apply(started(4), &mut out);
-        rt.apply(landed(&main, 4, kind, read()), &mut out);
-        assert_eq!(changed(&rt), Some(0), "a later read");
+        // The operation lands after the status.
+        let merging = OperationDetails {
+            kind: crate::repo::Operation::Merge,
+            head_name: None,
+            other_name: None,
+            other_oid: None,
+            message: String::new(),
+            step: None,
+        };
+        let merging = JobOutput::Operation(Some(merging));
+        rt.apply(
+            landed(&linked, 2, RefreshKind::Operation, merging),
+            &mut out,
+        );
+        assert_eq!(badge(&rt), Some((1, true)), "and from its operation");
+        assert_eq!(told(&out), 2);
+
+        // Nothing new: nobody is told.
+        let same = status(&["a.txt"]);
+        rt.apply(landed(&linked, 3, RefreshKind::Status, same), &mut out);
+        assert_eq!(told(&out), 2);
     }
 }

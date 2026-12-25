@@ -6,6 +6,10 @@
 //! output and the like) are dropped with one batched `git check-ignore`. While
 //! tracked files keep being written, a working-tree status waits for them to
 //! settle ([`BUSY_HOLD`]); other refreshes don't.
+//!
+//! A worktree that is not open in the app is watched for its badge alone
+//! ([`RepoWatcher::watch_badge`]): its changes are kept for the runtime to take
+//! ([`RepoWatcher::take_badge_changes`]) and cost no git process here.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -68,7 +72,7 @@ pub enum WatchError {
     },
 }
 
-/// What to watch for one open worktree.
+/// What to watch for one worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchTarget {
     /// Key reported back in change callbacks (usually the tab's path).
@@ -76,6 +80,8 @@ pub struct WatchTarget {
     pub worktree: PathBuf,
     pub git_dir: PathBuf,
     pub common_dir: PathBuf,
+    /// The worktree is not open: only what its badge shows counts.
+    pub badge_only: bool,
 }
 
 impl WatchTarget {
@@ -85,6 +91,7 @@ impl WatchTarget {
             worktree: worktree.into(),
             git_dir: paths.git_dir.clone(),
             common_dir: paths.common_dir.clone(),
+            badge_only: false,
         }
     }
 
@@ -101,6 +108,7 @@ impl WatchTarget {
             worktree: canon(&self.worktree)?,
             git_dir: canon(&self.git_dir)?,
             common_dir: canon(&self.common_dir)?,
+            badge_only: self.badge_only,
         })
     }
 
@@ -169,20 +177,210 @@ impl Folders {
     }
 }
 
-/// What watching folder by folder shares between the watcher and its thread.
-struct PerFolder {
-    watcher: Arc<Mutex<RecommendedWatcher>>,
-    targets: Arc<Mutex<Vec<WatchTarget>>>,
-    folders: Arc<Mutex<Folders>>,
-    /// Repositories whose folders could not all be watched (inotify's limit
-    /// reached, say): they refresh by polling instead.
-    degraded: Arc<Mutex<Vec<PathBuf>>>,
+/// What changed in a worktree watched for its badge alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadgeChange {
+    /// A commit, a checkout or an operation that started or ended (or the
+    /// watch itself did): worth reading at once.
+    pub at_once: bool,
+    /// The files changed, relative to the worktree, when nothing else did and
+    /// they are few: git may ignore them all.
+    pub files: Option<HashSet<PathBuf>>,
 }
 
-impl PerFolder {
+impl BadgeChange {
+    fn at_once() -> Self {
+        Self {
+            at_once: true,
+            files: None,
+        }
+    }
+
+    /// This change and a later one as a single change.
+    pub fn and(self, other: Self) -> Self {
+        let files = match (self.files, other.files) {
+            (Some(mut files), Some(more)) => {
+                files.extend(more);
+                (files.len() <= MAX_PATHS_PER_BURST).then_some(files)
+            }
+            _ => None,
+        };
+        Self {
+            at_once: self.at_once || other.at_once,
+            files,
+        }
+    }
+}
+
+/// The worktrees watched for their badge alone, by path.
+#[derive(Default)]
+struct Badges {
+    /// Asked for and not taken back.
+    wanted: HashSet<PathBuf>,
+    /// Those whose files are changing right now: a burst is open.
+    busy: HashSet<PathBuf>,
+    changes: HashMap<PathBuf, BadgeChange>,
+}
+
+impl Badges {
+    fn note(&mut self, worktree: &Path, change: BadgeChange) {
+        if !self.wanted.contains(worktree) {
+            return;
+        }
+        let change = match self.changes.remove(worktree) {
+            Some(earlier) => earlier.and(change),
+            None => change,
+        };
+        self.changes.insert(worktree.to_path_buf(), change);
+    }
+}
+
+/// What is watched, shared by the watcher and its thread. Locks are taken in
+/// the order of the fields.
+#[derive(Clone)]
+struct Watches {
+    badges: Arc<Mutex<Badges>>,
+    watcher: Arc<Mutex<RecommendedWatcher>>,
+    targets: Arc<Mutex<Vec<WatchTarget>>>,
+    /// The folders watched recursively. A target below one has no watch of
+    /// its own (a worktree inside the main one's folder).
+    roots: Arc<Mutex<HashSet<PathBuf>>>,
+    folders: Arc<Mutex<Folders>>,
+    /// Worktrees whose folders could not all be watched (inotify's limit
+    /// reached, say): they refresh by polling instead.
+    degraded: Arc<Mutex<Vec<PathBuf>>>,
+    per_folder: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the OS has no watch left to give (inotify's `max_user_watches`).
+fn out_of_watches(error: &notify::Error) -> bool {
+    match &error.kind {
+        notify::ErrorKind::MaxFilesWatch => true,
+        // ENOSPC, as inotify says it.
+        notify::ErrorKind::Io(err) => cfg!(target_os = "linux") && err.raw_os_error() == Some(28),
+        _ => false,
+    }
+}
+
+impl Watches {
+    /// Watches `target` (canonical), whose folders are walked by the caller
+    /// when watching folder by folder. False when it already is.
+    fn add(&self, target: WatchTarget) -> Result<bool, WatchError> {
+        let mut watcher = lock(&self.watcher);
+        let mut targets = lock(&self.targets);
+        if targets.iter().any(|t| t.repo == target.repo) {
+            return Ok(false);
+        }
+        let mut roots = lock(&self.roots);
+        for root in target.recursive_roots(self.per_folder) {
+            if roots.iter().any(|watched| root.starts_with(watched)) {
+                continue;
+            }
+            watcher
+                .watch(&root, RecursiveMode::Recursive)
+                .map_err(|source| WatchError::Notify {
+                    path: root.clone(),
+                    source,
+                })?;
+            roots.insert(root);
+        }
+        targets.push(target);
+        Ok(true)
+    }
+
+    /// Stops watching `repo`. A folder watched for it stays watched while
+    /// another target lies in it.
+    fn remove(&self, repo: &Path) {
+        let mut watcher = lock(&self.watcher);
+        let mut targets = lock(&self.targets);
+        let Some(pos) = targets.iter().position(|t| t.repo == repo) else {
+            return;
+        };
+        targets.remove(pos);
+        let needed: HashSet<PathBuf> = targets
+            .iter()
+            .flat_map(|t| t.recursive_roots(self.per_folder))
+            .collect();
+        let mut roots = lock(&self.roots);
+        // Taking a watch off a folder inside another watched one would take
+        // that one's off too (inotify): it stays until both go.
+        roots.retain(|root| {
+            let keep = needed
+                .iter()
+                .any(|n| n.starts_with(root) || root.starts_with(n));
+            if !keep {
+                let _ = watcher.unwatch(root);
+            }
+            keep
+        });
+        for dir in lock(&self.folders).remove_repo(repo) {
+            let _ = watcher.unwatch(&dir);
+        }
+    }
+
+    fn degrade(&self, repo: &Path) {
+        lock(&self.degraded).push(repo.to_path_buf());
+    }
+
+    /// Frees the watches of the worktrees watched for their badge alone, for
+    /// an open one that needs them; those are polled from now on. False when
+    /// there are none.
+    fn give_up_badges(&self) -> bool {
+        let gone: Vec<PathBuf> = lock(&self.targets)
+            .iter()
+            .filter(|t| t.badge_only)
+            .map(|t| t.repo.clone())
+            .collect();
+        for repo in &gone {
+            self.remove(repo);
+            self.degrade(repo);
+        }
+        !gone.is_empty()
+    }
+
+    /// Watches `worktree`, of the repository at `common_dir`, for its badge
+    /// alone, unless it was taken back since it was asked for.
+    fn start_badge(&self, worktree: &Path, common_dir: &Path, walk: Option<Walk>) {
+        let target = crate::scan::worktree_git_dir(worktree).and_then(|git_dir| {
+            let target = WatchTarget {
+                repo: worktree.to_path_buf(),
+                worktree: worktree.to_path_buf(),
+                git_dir,
+                common_dir: common_dir.to_path_buf(),
+                badge_only: true,
+            };
+            target.canonical().ok()
+        });
+        let watched = {
+            // Held while the watch starts, so that taking it back waits.
+            let badges = lock(&self.badges);
+            if !badges.wanted.contains(worktree) {
+                return;
+            }
+            match &target {
+                Some(target) => self.add(target.clone()).is_ok(),
+                None => false,
+            }
+        };
+        match target.filter(|_| watched) {
+            Some(target) => {
+                if let Some(walk) = walk {
+                    walk(&target, vec![target.worktree.clone()]);
+                }
+                lock(&self.badges).note(worktree, BadgeChange::at_once());
+            }
+            None => self.degrade(worktree),
+        }
+    }
+
     /// Watches `starts` and the folders below them in `target`'s worktree,
     /// skipping `.git` and the folders git ignores. Gives up on the first
-    /// folder that cannot be watched and marks the repository degraded.
+    /// folder that cannot be watched and marks the worktree degraded; when
+    /// watches ran out, an open one first takes those of the others.
     fn walk(
         &self,
         backend: &dyn GitBackend,
@@ -212,35 +410,29 @@ impl PerFolder {
             if stop.is_cancelled() {
                 return;
             }
-            if !self
-                .targets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .any(|t| t.repo == target.repo)
-            {
+            if !lock(&self.targets).iter().any(|t| t.repo == target.repo) {
                 return;
             }
-            let fresh = self
-                .folders
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .add(&target.repo, &dir);
+            let fresh = lock(&self.folders).add(&target.repo, &dir);
             if fresh {
-                let watched = self
-                    .watcher
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .watch(&dir, RecursiveMode::NonRecursive);
+                let watch = || lock(&self.watcher).watch(&dir, RecursiveMode::NonRecursive);
+                let mut watched = watch();
+                if watched.as_ref().is_err_and(out_of_watches)
+                    && !target.badge_only
+                    && self.give_up_badges()
+                {
+                    watched = watch();
+                }
                 match watched {
                     Ok(()) => {}
                     // Deleted since it was listed.
                     Err(_) if !dir.is_dir() => continue,
                     Err(_) => {
-                        self.degraded
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(target.repo.clone());
+                        if target.badge_only {
+                            // Its other folders' watches are of use to others.
+                            self.remove(&target.repo);
+                        }
+                        self.degrade(&target.repo);
                         return;
                     }
                 }
@@ -274,6 +466,9 @@ pub fn classify(target: &WatchTarget, path: &Path) -> Change {
     if path.extension().is_some_and(|ext| ext == "lock") {
         return Change::Ignore;
     }
+    if target.badge_only {
+        return classify_for_badge(target, path);
+    }
     // Per-worktree git dir first (it may live inside the common dir).
     for dir in [&target.git_dir, &target.common_dir] {
         let Ok(rel) = path.strip_prefix(dir) else {
@@ -288,6 +483,10 @@ pub fn classify(target: &WatchTarget, path: &Path) -> Change {
                 Change::Ignore
             }
             "index" => set(&[Status]),
+            // The main worktree's branch: a linked one's list shows it.
+            "HEAD" if target.git_dir != target.common_dir && dir == &target.common_dir => {
+                set(&[Status, Refs, Worktrees])
+            }
             "HEAD" | "ORIG_HEAD" | "FETCH_HEAD" | "packed-refs" | "config" => set(&[Status, Refs]),
             "refs" if rel == "refs/stash" => set(&[Status, Refs, Stashes]),
             "refs" => set(&[Status, Refs]),
@@ -299,10 +498,49 @@ pub fn classify(target: &WatchTarget, path: &Path) -> Change {
             }
             // Linked worktrees are registered here. A linked target's own git
             // dir lives below it too, but matched in the first iteration.
-            "worktrees" => set(&[Worktrees, WorktreeBadges]),
+            // Their index and operations are their own target's business.
+            "worktrees" if listed_file(&rel) => set(&[Worktrees]),
             _ => Change::Ignore,
         };
     }
+    worktree_file(target, path)
+}
+
+/// Whether `rel` (`worktrees/<name>/…`, in the common dir) is a file that `git
+/// worktree list` reads: where the worktree is, what is checked out there (the
+/// reflog moves with each commit) and its lock.
+fn listed_file(rel: &str) -> bool {
+    let mut parts = rel.splitn(3, '/').skip(2);
+    matches!(
+        parts.next(),
+        Some("HEAD" | "logs/HEAD" | "gitdir" | "locked")
+    )
+}
+
+/// [`classify`] for a worktree watched for its badge alone: `Operation` for
+/// what is read at once (its HEAD moved, an operation), `Status` for its
+/// index.
+fn classify_for_badge(target: &WatchTarget, path: &Path) -> Change {
+    let set = |kind| Change::Refresh(RefreshSet::EMPTY.with(kind));
+    if let Ok(rel) = path.strip_prefix(&target.git_dir) {
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        return match rel.split('/').next().unwrap_or_default() {
+            "index" => set(RefreshKind::Status),
+            "HEAD" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD"
+            | "BISECT_LOG" | "rebase-merge" | "rebase-apply" | "sequencer" => {
+                set(RefreshKind::Operation)
+            }
+            "logs" if rel == "logs/HEAD" => set(RefreshKind::Operation),
+            _ => Change::Ignore,
+        };
+    }
+    if path.starts_with(&target.common_dir) {
+        return Change::Ignore;
+    }
+    worktree_file(target, path)
+}
+
+fn worktree_file(target: &WatchTarget, path: &Path) -> Change {
     match path.strip_prefix(&target.worktree) {
         Ok(rel) if !rel.as_os_str().is_empty() => Change::WorktreeFile(rel.to_path_buf()),
         _ => Change::Ignore,
@@ -315,6 +553,8 @@ type Held = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
 struct Burst {
     /// The worktree its files are relative to.
     worktree: PathBuf,
+    /// Its target is watched for its badge alone.
+    badge_only: bool,
     refresh: RefreshSet,
     files: HashSet<PathBuf>,
     overflow: bool,
@@ -366,6 +606,15 @@ enum Due {
 
 fn due(burst: &Burst, now: Instant, debounce: Duration) -> Due {
     let age = now - burst.first;
+    if burst.badge_only {
+        // No git call asks which files are tracked: any of them may be, so
+        // the read waits until all are quiet.
+        return if now - burst.last >= debounce || age >= BUSY_HOLD {
+            Due::Report
+        } else {
+            Due::Wait
+        };
+    }
     if let Some(hold) = &burst.hold {
         return if now - hold.last >= debounce || age >= BUSY_HOLD {
             Due::Report
@@ -394,6 +643,8 @@ fn due_early(burst: &Burst, now: Instant, debounce: Duration) -> Option<RefreshS
 
 enum Message {
     Fs(notify::Result<notify::Event>),
+    /// Watch a worktree for its badge alone: its path and its common dir.
+    Badge(PathBuf, PathBuf),
     /// Watch a newly opened worktree's folders (watching folder by folder).
     Walk(PathBuf),
     Stop,
@@ -406,11 +657,7 @@ pub const PER_FOLDER: bool = cfg!(target_os = "linux");
 
 /// Watches open worktrees and reports which refreshes they need.
 pub struct RepoWatcher {
-    watcher: Arc<Mutex<RecommendedWatcher>>,
-    targets: Arc<Mutex<Vec<WatchTarget>>>,
-    folders: Arc<Mutex<Folders>>,
-    degraded: Arc<Mutex<Vec<PathBuf>>>,
-    per_folder: bool,
+    watches: Watches,
     held: Held,
     tx: Sender<Message>,
     /// Cancelled when the watcher stops: ends the thread's git calls.
@@ -446,33 +693,32 @@ impl RepoWatcher {
             path: PathBuf::new(),
             source,
         })?;
-        let watcher = Arc::new(Mutex::new(watcher));
-        let targets = Arc::new(Mutex::new(Vec::new()));
-        let folders: Arc<Mutex<Folders>> = Arc::default();
-        let degraded: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let watches = Watches {
+            badges: Arc::default(),
+            watcher: Arc::new(Mutex::new(watcher)),
+            targets: Arc::default(),
+            roots: Arc::default(),
+            folders: Arc::default(),
+            degraded: Arc::default(),
+            per_folder,
+        };
         let held: Held = Arc::default();
-        let thread_targets = Arc::clone(&targets);
+        let thread_watches = watches.clone();
         let thread_held = Arc::clone(&held);
         let stop = CancelToken::new();
         let thread_stop = stop.clone();
-        let walker = per_folder.then(|| PerFolder {
-            watcher: Arc::clone(&watcher),
-            targets: Arc::clone(&targets),
-            folders: Arc::clone(&folders),
-            degraded: Arc::clone(&degraded),
-        });
         let thread = thread::Builder::new()
             .name("gitbello-watch".into())
             .spawn(move || {
                 let backend: &dyn GitBackend = backend.as_ref();
                 let stop = &thread_stop;
-                let walk = walker.as_ref().map(|walker| {
-                    move |target: &WatchTarget, starts: Vec<PathBuf>| {
-                        walker.walk(backend, target, starts, stop)
-                    }
+                let watches = &thread_watches;
+                let walk = per_folder.then_some(|target: &WatchTarget, starts: Vec<PathBuf>| {
+                    watches.walk(backend, target, starts, stop)
                 });
                 Debouncer {
-                    targets: &thread_targets,
+                    targets: &watches.targets,
+                    watches: Some(watches),
                     held: &thread_held,
                     git: &Asker { backend, stop },
                     walk: walk.as_ref().map(|walk| walk as _),
@@ -484,11 +730,7 @@ impl RepoWatcher {
             })
             .ok();
         Ok(Self {
-            watcher,
-            targets,
-            folders,
-            degraded,
-            per_folder,
+            watches,
             held,
             tx,
             stop,
@@ -496,16 +738,16 @@ impl RepoWatcher {
         })
     }
 
-    /// The repositories whose folders could not all be watched since the
-    /// last call (watching folder by folder): they need polling.
+    /// The worktrees whose folders could not all be watched since the last
+    /// call, those watched for their badge included: they need polling.
     pub fn take_degraded(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut *self.degraded.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *lock(&self.watches.degraded))
     }
 
     /// The worktree folders of `repo` watched one by one (none when not
     /// watching folder by folder).
     pub fn watched_folders(&self, repo: &Path) -> Vec<PathBuf> {
-        let folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        let folders = lock(&self.watches.folders);
         let mut dirs: Vec<PathBuf> = folders
             .by_repo
             .get(repo)
@@ -517,34 +759,46 @@ impl RepoWatcher {
 
     pub fn watch(&self, target: &WatchTarget) -> Result<(), WatchError> {
         let target = target.canonical()?;
-        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        if targets.iter().any(|t| t.repo == target.repo) {
-            return Ok(());
-        }
-        let per_folder = self.per_folder;
-        let watched: HashSet<PathBuf> = targets
-            .iter()
-            .flat_map(|t| t.recursive_roots(per_folder))
-            .collect();
-        for root in target.recursive_roots(per_folder) {
-            if watched.iter().any(|w| root.starts_with(w)) {
-                continue;
-            }
-            watcher
-                .watch(&root, RecursiveMode::Recursive)
-                .map_err(|source| WatchError::Notify {
-                    path: root.clone(),
-                    source,
-                })?;
-        }
         let repo = target.repo.clone();
-        targets.push(target);
-        if per_folder {
+        let mut added = self.watches.add(target.clone());
+        if matches!(&added, Err(WatchError::Notify { source, .. }) if out_of_watches(source))
+            && self.watches.give_up_badges()
+        {
+            added = self.watches.add(target);
+        }
+        if added? && self.watches.per_folder {
             // The walk asks git which folders are ignored: off this thread.
             let _ = self.tx.send(Message::Walk(repo));
         }
         Ok(())
+    }
+
+    /// Watches `worktree`, which is not open, for its badge alone: what
+    /// changes there comes from [`RepoWatcher::take_badge_changes`], the
+    /// first time once the watch started, so a read after that misses
+    /// nothing. The watch starts on the watcher's thread; one that fails is
+    /// in [`RepoWatcher::take_degraded`]. [`RepoWatcher::unwatch`] ends it.
+    pub fn watch_badge(&self, worktree: &Path, common_dir: &Path) {
+        lock(&self.watches.badges)
+            .wanted
+            .insert(worktree.to_path_buf());
+        let _ = self.tx.send(Message::Badge(
+            worktree.to_path_buf(),
+            common_dir.to_path_buf(),
+        ));
+    }
+
+    /// What changed in the worktrees watched for their badge since the last
+    /// call.
+    pub fn take_badge_changes(&self) -> HashMap<PathBuf, BadgeChange> {
+        std::mem::take(&mut lock(&self.watches.badges).changes)
+    }
+
+    /// Whether files of `worktree`, watched for its badge, are being written
+    /// right now: reading them could get in the writer's way (see
+    /// [`BUSY_HOLD`], the longest this lasts).
+    pub fn badge_busy(&self, worktree: &Path) -> bool {
+        lock(&self.watches.badges).busy.contains(worktree)
     }
 
     /// The tracked file (relative to the worktree) still being written while
@@ -558,31 +812,13 @@ impl RepoWatcher {
     }
 
     pub fn unwatch(&self, repo: &Path) {
-        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pos) = targets.iter().position(|t| t.repo == repo) else {
-            return;
-        };
-        let removed = targets.remove(pos);
+        {
+            let mut badges = lock(&self.watches.badges);
+            badges.wanted.remove(repo);
+            badges.changes.remove(repo);
+        }
         set_held(&self.held, repo, None);
-        let per_folder = self.per_folder;
-        let still_needed: HashSet<PathBuf> = targets
-            .iter()
-            .flat_map(|t| t.recursive_roots(per_folder))
-            .collect();
-        for root in removed.recursive_roots(per_folder) {
-            if !still_needed.iter().any(|w| root.starts_with(w)) {
-                let _ = watcher.unwatch(&root);
-            }
-        }
-        let unneeded = self
-            .folders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove_repo(repo);
-        for dir in unneeded {
-            let _ = watcher.unwatch(&dir);
-        }
+        self.watches.remove(repo);
     }
 }
 
@@ -648,6 +884,8 @@ type Walk<'a> = &'a dyn Fn(&WatchTarget, Vec<PathBuf>);
 /// The watcher thread's state: the open bursts and what it reports them with.
 struct Debouncer<'a> {
     targets: &'a Mutex<Vec<WatchTarget>>,
+    /// Where badge changes go (tests without any have none).
+    watches: Option<&'a Watches>,
     held: &'a Mutex<HashMap<PathBuf, PathBuf>>,
     git: &'a dyn AskGit,
     /// Set when watching folder by folder.
@@ -685,13 +923,42 @@ impl Debouncer<'_> {
             }
         }
         self.judge(Instant::now());
+        self.publish_busy();
         true
+    }
+
+    /// Says which worktrees watched for their badge have files changing.
+    fn publish_busy(&self) {
+        let Some(watches) = self.watches else {
+            return;
+        };
+        let busy: HashSet<PathBuf> = self
+            .bursts
+            .iter()
+            .filter(|(_, burst)| burst.badge_only)
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        let mut badges = lock(&watches.badges);
+        if badges.busy != busy {
+            badges.busy = busy;
+        }
+    }
+
+    fn note_badge(&self, repo: &Path, change: BadgeChange) {
+        if let Some(watches) = self.watches {
+            lock(&watches.badges).note(repo, change);
+        }
     }
 
     /// Records a message in the bursts. False when it stops the watcher.
     fn take(&mut self, message: Message) -> bool {
         match message {
             Message::Stop => return false,
+            Message::Badge(worktree, common_dir) => {
+                if let Some(watches) = self.watches {
+                    watches.start_badge(&worktree, &common_dir, self.walk);
+                }
+            }
             Message::Walk(repo) => {
                 let target = targets_now(self.targets)
                     .into_iter()
@@ -735,6 +1002,20 @@ impl Debouncer<'_> {
     fn judge(&mut self, now: Instant) {
         let mut ready = Vec::new();
         for (repo, burst) in self.bursts.iter_mut() {
+            // A commit made while files are still written is read at once.
+            if burst.badge_only
+                && burst.refresh.contains(RefreshKind::Operation)
+                && now - burst.git_last >= self.debounce
+            {
+                burst.refresh = RefreshSet::EMPTY;
+                if let Some(watches) = self.watches {
+                    lock(&watches.badges).note(repo, BadgeChange::at_once());
+                }
+                if burst.files.is_empty() && !burst.overflow {
+                    ready.push(repo.clone());
+                    continue;
+                }
+            }
             if let Some(hold) = &mut burst.hold {
                 check_new_files(self.git, repo, &burst.files, hold, now);
             }
@@ -783,6 +1064,17 @@ impl Debouncer<'_> {
             {
                 walk(&target, burst.new_folders.into_iter().collect());
             }
+        }
+        if burst.badge_only {
+            let known = burst.refresh.is_empty() && !burst.overflow && burst.events < BIG_BURST;
+            if !known || !burst.files.is_empty() {
+                let change = BadgeChange {
+                    at_once: burst.refresh.contains(RefreshKind::Operation),
+                    files: known.then_some(burst.files),
+                };
+                self.note_badge(repo, change);
+            }
+            return;
         }
         let mut refresh = burst.refresh;
         if burst.events >= BIG_BURST {
@@ -931,8 +1223,16 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
         return;
     }
     let now = Instant::now();
+    // Opened or closed since: what the old target saw is read anyway.
+    if bursts
+        .get(&target.repo)
+        .is_some_and(|burst| burst.badge_only != target.badge_only)
+    {
+        bursts.remove(&target.repo);
+    }
     let burst = bursts.entry(target.repo.clone()).or_insert_with(|| Burst {
         worktree: target.worktree.clone(),
+        badge_only: target.badge_only,
         refresh: RefreshSet::EMPTY,
         files: HashSet::new(),
         overflow: false,
@@ -995,6 +1295,7 @@ mod tests {
             worktree: PathBuf::from("/r"),
             git_dir: PathBuf::from("/r/.git"),
             common_dir: PathBuf::from("/r/.git"),
+            badge_only: false,
         }
     }
 
@@ -1004,6 +1305,7 @@ mod tests {
             worktree: PathBuf::from("/wt"),
             git_dir: PathBuf::from("/r/.git/worktrees/wt"),
             common_dir: PathBuf::from("/r/.git"),
+            badge_only: false,
         }
     }
 
@@ -1018,6 +1320,7 @@ mod tests {
             worktree: PathBuf::from("/o"),
             git_dir: PathBuf::from("/o/.git"),
             common_dir: PathBuf::from("/o/.git"),
+            badge_only: false,
         };
         let targets = [target(), linked(), other];
         let missed = |paths: &[&str]| {
@@ -1055,6 +1358,7 @@ mod tests {
         };
         let burst = Burst {
             worktree: PathBuf::from("/r"),
+            badge_only: false,
             refresh: RefreshSet::EMPTY,
             files,
             overflow: false,
@@ -1164,6 +1468,7 @@ mod tests {
             worktree: root.to_path_buf(),
             git_dir: root.join(".git"),
             common_dir: root.join(".git"),
+            badge_only: false,
         }]);
         let (tx, rx) = mpsc::channel();
         let git = SlowGit {
@@ -1175,6 +1480,7 @@ mod tests {
         let reports = Mutex::new(Vec::new());
         let mut debouncer = Debouncer {
             targets: &targets,
+            watches: None,
             held: &held,
             git: &git,
             walk: None,
@@ -1297,15 +1603,19 @@ mod tests {
         assert_eq!(kinds(c("/r/.git/logs/refs/stash")), [Stashes]);
         assert_eq!(kinds(c("/r/.git/MERGE_HEAD")), [Status, Operation]);
         assert_eq!(kinds(c("/r/.git/rebase-merge/done")), [Status, Operation]);
-        assert_eq!(
-            kinds(c("/r/.git/worktrees/wt/HEAD")),
-            [Worktrees, WorktreeBadges]
-        );
+        for listed in ["HEAD", "logs/HEAD", "gitdir", "locked"] {
+            let path = format!("/r/.git/worktrees/wt/{listed}");
+            assert_eq!(kinds(c(&path)), [Worktrees], "{listed}");
+        }
         for ignored in [
             "/r/.git/objects/ab/cdef",
             "/r/.git/index.lock",
             "/r/.git/refs/heads/main.lock",
             "/r/.git/logs/HEAD",
+            "/r/.git/worktrees/wt",
+            "/r/.git/worktrees/wt/index",
+            "/r/.git/worktrees/wt/MERGE_HEAD",
+            "/r/.git/worktrees/wt/gitbello-moves-index-1-2",
             "/r/.git/hooks/pre-commit",
             "/r/.git",
             "/elsewhere/file",
@@ -1329,13 +1639,120 @@ mod tests {
         // Shared refs still matter.
         assert_eq!(kinds(c("/r/.git/refs/heads/main")), [Status, Refs]);
         // Other worktrees' registrations are worktree-list changes.
-        assert_eq!(
-            kinds(c("/r/.git/worktrees/other/HEAD")),
-            [Worktrees, WorktreeBadges]
-        );
+        assert_eq!(kinds(c("/r/.git/worktrees/other/HEAD")), [Worktrees]);
+        assert_eq!(kinds(c("/r/.git/HEAD")), [Status, Refs, Worktrees]);
         assert_eq!(c("/wt/a.txt"), Change::WorktreeFile(PathBuf::from("a.txt")));
         // The main worktree's files are not this target's business.
         assert_eq!(c("/r/a.txt"), Change::Ignore);
+    }
+
+    #[test]
+    fn a_badge_only_target_hears_of_its_own_worktree() {
+        use RefreshKind::*;
+        let main = WatchTarget {
+            badge_only: true,
+            ..target()
+        };
+        let linked = WatchTarget {
+            badge_only: true,
+            ..linked()
+        };
+        for (t, git_dir, file) in [
+            (&main, "/r/.git", "/r/a.txt"),
+            (&linked, "/r/.git/worktrees/wt", "/wt/a.txt"),
+        ] {
+            let c = |p: &str| classify(t, Path::new(p));
+            let own = |p: &str| c(&format!("{git_dir}/{p}"));
+            assert_eq!(kinds(own("index")), [Status]);
+            for at_once in ["HEAD", "logs/HEAD", "MERGE_HEAD", "rebase-merge/done"] {
+                assert_eq!(kinds(own(at_once)), [Operation], "{at_once}");
+            }
+            assert_eq!(c(file), Change::WorktreeFile(PathBuf::from("a.txt")));
+            for ignored in ["ORIG_HEAD", "index.lock", "gitbello-moves-index-1-2"] {
+                assert_eq!(own(ignored), Change::Ignore, "{ignored}");
+            }
+            for other in [
+                "/r/.git/refs/heads/main",
+                "/r/.git/worktrees/other/HEAD",
+                "/elsewhere/a.txt",
+            ] {
+                assert_eq!(c(other), Change::Ignore, "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_badge_waits_for_quiet_files_without_asking_git() {
+        let debounce = Duration::from_millis(250);
+        let at = |age, quiet| {
+            let (mut b, now) = burst(&["a"], age, quiet, false);
+            b.badge_only = true;
+            due(&b, now, debounce)
+        };
+        assert_eq!(at(300, 250), Due::Report);
+        assert_eq!(at(5_000, 10), Due::Wait);
+        assert_eq!(at(30_000, 10), Due::Report);
+    }
+
+    /// Out of watches, an open worktree takes those of the ones watched for
+    /// their badge, which are polled from then on.
+    #[test]
+    fn an_open_worktree_takes_the_watches_of_badges() {
+        let root = std::env::temp_dir().join(format!("gitbello watches {}", std::process::id()));
+        let targets = ["open", "one", "two"].map(|name| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("git")).unwrap();
+            WatchTarget {
+                repo: dir.clone(),
+                worktree: dir.clone(),
+                git_dir: dir.join("git"),
+                common_dir: root.join("open/git"),
+                badge_only: name != "open",
+            }
+        });
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watches = Watches {
+            badges: Arc::default(),
+            watcher: Arc::new(Mutex::new(watcher)),
+            targets: Arc::default(),
+            roots: Arc::default(),
+            folders: Arc::default(),
+            degraded: Arc::default(),
+            per_folder: true,
+        };
+        for target in &targets {
+            assert!(watches.add(target.clone()).unwrap());
+        }
+
+        assert!(watches.give_up_badges());
+        assert_eq!(*lock(&watches.targets), targets[..1]);
+        assert_eq!(
+            *lock(&watches.degraded),
+            [root.join("one"), root.join("two")]
+        );
+        let kept: HashSet<PathBuf> = [root.join("open/git")].into();
+        assert_eq!(*lock(&watches.roots), kept, "their folders are let go");
+        assert!(!watches.give_up_badges(), "nothing is left to give");
+        drop(watches);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn badge_changes_add_up() {
+        let files = |names: &[&str]| BadgeChange {
+            at_once: false,
+            files: Some(names.iter().map(PathBuf::from).collect()),
+        };
+        assert_eq!(files(&["a"]).and(files(&["b"])), files(&["a", "b"]));
+        let index = BadgeChange {
+            at_once: false,
+            files: None,
+        };
+        assert_eq!(files(&["a"]).and(index.clone()), index);
+        assert_eq!(
+            index.and(BadgeChange::at_once()).and(files(&["a"])),
+            BadgeChange::at_once()
+        );
     }
 
     #[test]

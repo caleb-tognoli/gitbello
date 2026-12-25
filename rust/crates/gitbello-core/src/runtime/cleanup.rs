@@ -324,25 +324,22 @@ impl Runtime {
         let removals = self.removals();
         let refresh = WorktreeRemoval::refresh();
         let shown = plan.object();
-        Some(self.scheduler.submit(JobSpec::write(
-            key,
-            CLEANUP_JOB_LABEL,
-            refresh,
-            move |ctx| {
-                ctx.about(shown);
-                let progress = || -> ProgressSink { Box::new(ctx.progress_sink()) };
-                run_cleanup(
-                    ctx.backend(),
-                    ctx.repo(),
-                    &toplevel,
-                    &plan,
-                    &removals,
-                    &progress,
-                    ctx.cancel_token(),
-                )
-                .map(|done| JobOutput::CleanedUp(Box::new(done)))
-            },
-        )))
+        let gone = plan.folders.iter().map(|(r, _)| r.path.clone()).collect();
+        let job = JobSpec::write(key, CLEANUP_JOB_LABEL, refresh, move |ctx| {
+            ctx.about(shown);
+            let progress = || -> ProgressSink { Box::new(ctx.progress_sink()) };
+            run_cleanup(
+                ctx.backend(),
+                ctx.repo(),
+                &toplevel,
+                &plan,
+                &removals,
+                &progress,
+                ctx.cancel_token(),
+            )
+            .map(|done| JobOutput::CleanedUp(Box::new(done)))
+        });
+        Some(self.submit_releasing(gone, job))
     }
 
     /// Puts back what the newest clean up deleted: the branches at their

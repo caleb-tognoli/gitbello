@@ -72,7 +72,8 @@ pub enum RefreshKind {
     Worktrees,
     Operation,
     Stashes,
-    /// Status of every linked worktree, reduced to badges.
+    /// The badges of the worktrees that are not open. Asking for it reads
+    /// nothing by itself: the runtime reads those due, once per repository.
     WorktreeBadges,
 }
 
@@ -135,7 +136,6 @@ impl RefreshSet {
             RefreshKind::Status,
             RefreshKind::Refs,
             RefreshKind::Operation,
-            RefreshKind::WorktreeBadges,
         ]
         .into_iter()
         .collect()
@@ -190,8 +190,6 @@ pub enum JobOutput {
     /// The operation in progress, with what the banner shows.
     Operation(Option<OperationDetails>),
     Stashes(Vec<StashEntry>),
-    /// Badge per linked worktree path.
-    WorktreeBadges(Vec<(PathBuf, Badge)>),
     /// A diff load; `generation` tells a stale result from the current one.
     Diff {
         generation: u64,
@@ -823,9 +821,7 @@ impl Inner {
                 RefreshKind::Stashes => backend
                     .counted_stashes(repo, cancel)
                     .map(JobOutput::Stashes),
-                RefreshKind::WorktreeBadges => {
-                    worktree_badges(backend, repo, cancel).map(JobOutput::WorktreeBadges)
-                }
+                RefreshKind::WorktreeBadges => Ok(JobOutput::Done),
             }
         });
         let spec = spec.with_priority(kind.priority());
@@ -875,29 +871,6 @@ impl Inner {
         });
         id
     }
-}
-
-/// Status of each worktree of `repo` that is present on disk, with the
-/// operation in progress there (read from its git dir's marker files).
-fn worktree_badges(
-    backend: &dyn GitBackend,
-    repo: &Path,
-    cancel: &CancelToken,
-) -> Result<Vec<(PathBuf, Badge)>, GitError> {
-    let mut badges = Vec::new();
-    for worktree in backend.worktrees(repo, cancel)? {
-        if worktree.bare
-            || worktree.prunable.is_some()
-            || !crate::files::metadata(&worktree.path).is_ok_and(|m| m.is_folder())
-        {
-            continue;
-        }
-        // A worktree that cannot be read just has no badge.
-        if let Some(badge) = worktree_badge(backend, &worktree.path, cancel) {
-            badges.push((worktree.path, badge));
-        }
-    }
-    Ok(badges)
 }
 
 /// The badge of the worktree at `path`, or `None` when it can't be read.
@@ -1099,6 +1072,27 @@ impl JobScheduler {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Cancels the queued and running jobs of `repo` labelled `label`.
+    pub fn cancel_label(&self, repo: &Path, label: &str) {
+        let ids: Vec<JobId> = {
+            let state = self.inner.lock();
+            let queued = state
+                .queue
+                .iter()
+                .filter(|q| q.spec.repo == repo && q.spec.label == label)
+                .map(|q| q.id);
+            let running = state
+                .running
+                .iter()
+                .filter(|(_, r)| r.repo == repo && r.label == label)
+                .map(|(id, _)| *id);
+            queued.chain(running).collect()
+        };
+        for id in ids {
+            self.cancel(id);
         }
     }
 

@@ -32,6 +32,7 @@ mod syntax_fixture;
 mod tags_cmd;
 mod tree_cmd;
 mod whitespace_fixture;
+mod worktree_bench;
 mod write_race;
 
 use std::ops::Range;
@@ -181,6 +182,10 @@ commands:
   busy-bench <source> --work <empty dir> [--worktrees N] [--rounds N]
                                    time changes, diffs and history while files
                                    keep changing (clones <source> into <work>)
+  worktree-bench <source> --work <empty dir> [--worktrees N] [--open N] [--rounds N]
+                                   count the git processes a commit, a staged
+                                   file, an edit and a focus start with many
+                                   worktrees (clones <source> into <work>)
   write-race --work <empty dir> [--files N] [--size KiB] [--rounds N] [--pause ms] [--reader none|status|runtime]
                                    rewrite many tracked files in turn while
                                    git reads them and count the writes that
@@ -286,6 +291,7 @@ fn main() -> Result<()> {
         Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
         Some("group-view") => group_view_cmd::run(rest),
+        Some("worktree-bench") => worktree_bench::run(rest),
         Some("write-race") => write_race::run(rest),
         Some("in-use") => in_use(rest),
         Some("open-with") => open_with_cmd::run(rest),

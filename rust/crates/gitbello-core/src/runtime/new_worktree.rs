@@ -356,7 +356,8 @@ impl Runtime {
         }
         let lost = Arc::clone(&self.lost_setups);
         let leftovers = self.leftover_worktrees.clone();
-        Some(self.scheduler.submit(JobSpec::write(
+        let gone = vec![created.path.clone()];
+        let job = JobSpec::write(
             key,
             UNDO_NEW_WORKTREE_JOB_LABEL,
             worktree_refresh(),
@@ -369,7 +370,8 @@ impl Runtime {
                 undo_job(backend, repo, &created, &leftovers, cancel)
                     .map(|()| JobOutput::WorktreeUndone(created.path.clone()))
             },
-        )))
+        );
+        Some(self.submit_releasing(gone, job))
     }
 
     /// Handles the create, setup and undo jobs' results; the job events

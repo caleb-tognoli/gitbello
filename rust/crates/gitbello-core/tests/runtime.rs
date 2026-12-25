@@ -72,9 +72,12 @@ fn a_repository_opens_follows_changes_and_closes() {
     assert_eq!(key, normalize(repo.path()));
     assert_eq!(rt.open(repo.path()), key);
     assert_eq!(rt.repos().count(), 1);
+    // All but the badges: it has no other worktree.
     let events = poll_until(&mut rt, |_, ev| {
         ev.iter().any(|e| matches!(e, RuntimeEvent::Opened { .. }))
-            && RefreshKind::ALL.iter().all(|k| updated(ev, &key, *k))
+            && RefreshKind::ALL
+                .iter()
+                .all(|k| *k == RefreshKind::WorktreeBadges || updated(ev, &key, *k))
     });
     assert!(events.contains(&RuntimeEvent::CommandsLogged));
 

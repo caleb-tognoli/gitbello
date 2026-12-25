@@ -2079,8 +2079,40 @@ the After runs; they now start beside the history load, for its rows' chips.
 | commit → every open worktree quiet | 13.5-26.5 s | 14.1-32.7 s |
 | git processes per commit | 336-338 | 317-349 |
 
-The total work is the same: each open worktree still reads every worktree's badge
-and the merged branches on its own.
+The total work was the same: each open worktree still read every worktree's badge
+and the merged branches on its own, until they shared them (next section).
+
+## Worktree badges read once per repository
+
+Open worktrees share the worktree list, every badge and the search for merged branches
+([ARCHITECTURE.md](ARCHITECTURE.md) §3.6). `gitbello-cli worktree-bench <this repository>
+--work <dir> --worktrees 8 --rounds 2` (release builds of `e41c812e` with the bench and of
+the change, Windows, 2026-12-25, nothing else gated running; the two rounds' values).
+
+All 9 worktrees open:
+
+| Step | Git processes before | After | Until quiet before | After |
+|---|---|---|---|---|
+| open them all | 832 | 258 | 23.9 s | 7.3 s |
+| commit in the shown worktree | 601, 589 | 121, 121 | 17.4, 16.4 s | 2.4, 2.2 s |
+| stage a file in another one | 570, 570 | 2, 2 | 18.7, 18.1 s | 0.5, 0.4 s |
+| edit a file in another one | 3, 3 | 3, 3 | 0.4, 0.4 s | 0.4, 0.4 s |
+| the window regains focus | 23, 23 | 5, 5 | 1.1, 1.0 s | 0.1, 0.1 s |
+
+One open, the other 8 watched for their badge:
+
+| Step | Git processes before | After | Until quiet before | After |
+|---|---|---|---|---|
+| open it | 124 | 102 | 4.7 s | 5.3 s |
+| commit in it | 72, 69 | 17, 17 | 5.0, 4.7 s | 1.1, 1.0 s |
+| stage a file in another one | 71, 71 | 0, 0 | 4.8, 4.8 s | 0, 0 s |
+| edit a file in another one | 0, 0 (never seen) | 0, 0 | 0, 0 s | 0, 0 s |
+| the window regains focus | 23, 23 | 7, 21 | 0.9, 0.9 s | 0.1, 0.6 s |
+
+The zeros after are the 30 s between two reads of a worktree that is not open: the bench
+writes the file it stages just before that step, and that write's read (not in the table)
+starts the wait. Focus reads the ones last read more than 30 s ago, all 8 in the second
+round.
 
 ## Finding definitions
 

@@ -23,6 +23,9 @@ pub struct PollIntervals {
     pub ssh_unfocused: Duration,
     /// Every other one, and all of them while the window is minimized.
     pub background: Duration,
+    /// How long after one read for edits a worktree that is not open waits
+    /// for the next (`siblings`).
+    pub badge_cooldown: Duration,
 }
 
 impl Default for PollIntervals {
@@ -32,6 +35,7 @@ impl Default for PollIntervals {
             ssh_focused: Duration::from_secs(2),
             ssh_unfocused: Duration::from_secs(10),
             background: Duration::from_secs(60),
+            badge_cooldown: Duration::from_secs(30),
         }
     }
 }
@@ -127,8 +131,8 @@ pub(super) struct Polling {
     pub intervals: PollIntervals,
 }
 
-/// What a poll refreshes: what the user sees change from outside. Other
-/// worktrees' badges are left to focus-in (a status in each of them).
+/// What a poll refreshes: what the user sees change from outside. The
+/// worktrees that are not open have their own polls (`siblings`).
 pub(super) fn poll_set() -> RefreshSet {
     [
         RefreshKind::Status,
@@ -214,13 +218,20 @@ impl Runtime {
 
     /// Asks for the refreshes of the polled worktrees that are due.
     pub(super) fn run_polls(&mut self) {
-        if let Some(watcher) = &self.watcher {
-            for repo in watcher.take_degraded() {
-                if let Some(state) = self.repos.get_mut(&repo) {
-                    state.poll.mode = WatchMode::Unavailable;
-                }
-                self.watch_error = Some(format!("cannot watch every folder of {}", repo.display()));
+        let degraded = self
+            .watcher
+            .as_ref()
+            .map(|watcher| watcher.take_degraded())
+            .unwrap_or_default();
+        for repo in degraded {
+            // One that is not open is polled quietly.
+            if self.poll_badge(&repo) {
+                continue;
             }
+            if let Some(state) = self.repos.get_mut(&repo) {
+                state.poll.mode = WatchMode::Unavailable;
+            }
+            self.watch_error = Some(format!("cannot watch every folder of {}", repo.display()));
         }
         let now = Instant::now();
         let polling = &self.polling;

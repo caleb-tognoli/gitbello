@@ -6,6 +6,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Worktrees
+- **Worktree markers keep up by themselves**: edits, commits and merges made in a worktree
+  you don't have open show on its chip without a refresh. While its files keep changing it is
+  read at most every 30 seconds.
+- **Much less work with many worktrees open**: they share one read of the markers and of the
+  merged branches instead of each reading them all.
+
 ### Clean up the repository
 - **Repository → Clean up…** lists what finished work leaves behind in one window: merged
   branches with their worktree, remote branch and shelves, worktrees unused for two weeks,

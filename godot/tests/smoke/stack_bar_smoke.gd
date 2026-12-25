@@ -82,8 +82,8 @@ func run() -> void:
 		"Out of date with feat-a · Restack"]), "its card says so")
 	expect(not bool(bar.chips()[1].texts()["out_of_date"]), "feat-a has no mark")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is enabled")
-	# Local changes in one of the stack's worktrees grey Restack. Worktrees
-	# not open here are read again on a refresh (or a fetch).
+	# Local changes in one of the stack's worktrees grey Restack. The writes
+	# above can have started its cooldown: a refresh does not wait for it.
 	write_file(wt_a.path_join("a.txt"), "edited\n")
 	session.refresh()
 	expect(await wait_until(func() -> bool: return not Actions.is_enabled(&"stack.restack")),

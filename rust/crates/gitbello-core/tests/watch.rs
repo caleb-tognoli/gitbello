@@ -110,13 +110,17 @@ impl Harness {
 /// a working-tree edit asks for status, a branch for refs, a stash for
 /// stashes, an edit in the linked worktree for its own status, a new
 /// worktree for the main one's worktree list, a merge conflict for the
-/// operation state.
+/// operation state, and a worktree inside the main one's folder for its own
+/// status once the main one closed.
 #[test]
 fn each_change_requests_its_refresh() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     let linked = repo.add_worktree("feature/x", "lïnked");
-    let h = watch(&repo, &[repo.path(), &linked]);
+    let inside = repo.path().join("trees/inside");
+    let path = support::path_arg(&inside);
+    repo.git(&["worktree", "add", "--quiet", "-b", "inside", &path]);
+    let h = watch(&repo, &[repo.path(), &linked, &inside]);
     h.expect_quiet();
 
     repo.write("a.txt", "changed\n");
@@ -140,6 +144,13 @@ fn each_change_requests_its_refresh() {
 
     repo.start_conflicting_merge("clash.txt");
     h.expect(repo.path(), RefreshKind::Operation);
+    h.settle();
+
+    // The main worktree closes: one inside its folder is still watched.
+    h.watcher.unwatch(repo.path());
+    h.settle();
+    std::fs::write(inside.join("a.txt"), "edited inside\n").unwrap();
+    h.expect(&inside, RefreshKind::Status);
 }
 
 /// Quitting while the watcher waits for git: the git call is cancelled.

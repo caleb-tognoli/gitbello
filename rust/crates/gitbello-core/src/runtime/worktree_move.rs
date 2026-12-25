@@ -82,7 +82,8 @@ impl Runtime {
         let repo_key = self.repo_key(key)?;
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
         let moves = self.worktree_moves.clone();
-        Some(self.scheduler.submit(JobSpec::write(
+        let gone = vec![from.clone()];
+        let job = JobSpec::write(
             key,
             MOVE_WORKTREE_JOB_LABEL,
             worktree_refresh(),
@@ -95,7 +96,8 @@ impl Runtime {
                 moves.push_undo(&repo_key, ctx.id(), moved.clone());
                 Ok(JobOutput::WorktreeMoved(moved))
             },
-        )))
+        );
+        Some(self.submit_releasing(gone, job))
     }
 
     /// Moves the newest move of this repository back (Edit → Undo, the
@@ -105,7 +107,8 @@ impl Runtime {
         let repo_key = self.repo_key(key)?;
         let moves = self.worktree_moves.clone();
         let (made_by, moved) = lock(&moves).undo.get_mut(&repo_key)?.pop()?;
-        Some(self.scheduler.submit(JobSpec::write(
+        let gone = vec![moved.to.clone()];
+        let job = JobSpec::write(
             key,
             UNDO_MOVE_WORKTREE_JOB_LABEL,
             worktree_refresh(),
@@ -137,7 +140,8 @@ impl Runtime {
                     }
                 }
             },
-        )))
+        );
+        Some(self.submit_releasing(gone, job))
     }
 
     /// The move Edit → Undo takes back in the repository of session `key`.

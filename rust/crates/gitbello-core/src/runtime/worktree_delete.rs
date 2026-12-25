@@ -80,29 +80,26 @@ impl Runtime {
         self.repos.get(key).filter(|s| s.is_ready())?;
         let removals = self.removals();
         let refresh = WorktreeRemoval::refresh();
-        Some(self.scheduler.submit(JobSpec::write(
-            key,
-            REMOVE_WORKTREE_JOB_LABEL,
-            refresh,
-            move |ctx| {
-                let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
-                ctx.about(crate::ops::worktree_object(&removal.path));
-                let kept = keep.as_ref().map(|(name, _)| name.as_str());
-                if let Some((name, oid)) = &keep {
-                    let full = format!("refs/heads/{name}");
-                    if backend.resolve(&toplevel, &full, cancel)?.as_deref() != Some(oid.as_str()) {
-                        let create = RefOp::CreateBranch {
-                            name: name.clone(),
-                            start: oid.clone(),
-                            checkout: false,
-                        };
-                        backend.ref_op(&toplevel, &create, cancel)?;
-                    }
+        let gone = vec![removal.path.clone()];
+        let job = JobSpec::write(key, REMOVE_WORKTREE_JOB_LABEL, refresh, move |ctx| {
+            let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
+            ctx.about(crate::ops::worktree_object(&removal.path));
+            let kept = keep.as_ref().map(|(name, _)| name.as_str());
+            if let Some((name, oid)) = &keep {
+                let full = format!("refs/heads/{name}");
+                if backend.resolve(&toplevel, &full, cancel)?.as_deref() != Some(oid.as_str()) {
+                    let create = RefOp::CreateBranch {
+                        name: name.clone(),
+                        start: oid.clone(),
+                        checkout: false,
+                    };
+                    backend.ref_op(&toplevel, &create, cancel)?;
                 }
-                remove_shelving(backend, repo, &removal, kept, &removals, cancel)
-                    .map(|()| JobOutput::Done)
-            },
-        )))
+            }
+            remove_shelving(backend, repo, &removal, kept, &removals, cancel)
+                .map(|()| JobOutput::Done)
+        });
+        Some(self.submit_releasing(gone, job))
     }
 }
 

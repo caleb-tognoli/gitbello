@@ -87,6 +87,7 @@ mod shelf_files;
 mod shelf_lines;
 mod shelf_ops;
 mod shelves;
+mod siblings;
 mod ssh;
 mod ssh_docker;
 mod ssh_editing;
