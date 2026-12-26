@@ -1529,6 +1529,26 @@ func _go_to_lines(which: View) -> void:
 	_blame_lines(version, line - 1, target)
 
 
+## Changes on file `path`, at the change on line `line` (from 1) of its
+## text, in the commit group view that shows it; on the file alone when
+## `line` is 0 or the diff doesn't show in time.
+func show_changes_of(path: String, line: int = 0) -> void:
+	show_view(View.CHANGES)
+	_line_jump += 1
+	var jump: int = _line_jump
+	if line > 0:
+		_changes.show_line_view(path, line)
+	if not _changes.reveal_path(path) or line <= 0:
+		return
+	var until: int = Time.get_ticks_msec() + LINE_JUMP_MSEC
+	while Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+		if jump != _line_jump or view != View.CHANGES or _changes.current_path() != path:
+			return
+		if _changes.show_line_view(path, line) and show_diff_line(View.CHANGES, path, line, false):
+			return
+
+
 static func _select_file(files: FoldingFileList, path: String) -> bool:
 	var row: int = files.shown_row_of(path)
 	if row < 0:

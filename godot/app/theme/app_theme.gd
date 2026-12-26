@@ -1600,6 +1600,12 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"added_mark", &"DiffView", p.added)
 	theme.set_color(&"removed_mark", &"DiffView", p.removed)
 	theme.set_color(&"moved_mark", &"DiffView", p.moved)
+	# The Files view's change marks: their lane (the space before the line
+	# numbers is part of it), a mark and one under the mouse
+	theme.set_color(&"changed_mark", &"DiffView", p.modified)
+	theme.set_constant(&"change_lane", &"DiffView", 12)
+	theme.set_constant(&"change_mark", &"DiffView", 3)
+	theme.set_constant(&"change_mark_hot", &"DiffView", 7)
 	theme.set_color(&"gutter_bg", &"DiffView", p.surface)
 	theme.set_color(&"empty_bg", &"DiffView", p.surface)
 	for kind_name: String in p.syntax:
@@ -1709,6 +1715,7 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"added_mark", &"DiffMinimap", p.added)
 	theme.set_color(&"removed_mark", &"DiffMinimap", p.removed)
 	theme.set_color(&"moved_mark", &"DiffMinimap", p.moved)
+	theme.set_color(&"changed_mark", &"DiffMinimap", p.modified)
 	theme.set_color(&"conflict_mark", &"DiffMinimap", p.error)
 	theme.set_color(&"resolved_mark", &"DiffMinimap", p.added)
 	# Sizes: the whole column, its strip, the strip alone (minimap off or a

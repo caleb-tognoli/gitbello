@@ -12,7 +12,7 @@ use gitbello_core::changes::commit_message;
 use gitbello_core::commit_groups::{
     GroupCounts, GroupId, GroupView, MoveTarget, RunBlock, SavedGroups,
 };
-use gitbello_core::runtime::RepoState;
+use gitbello_core::runtime::{LineView, RepoState};
 use godot::prelude::*;
 
 use crate::convert::{gstr, to_i64};
@@ -116,6 +116,25 @@ impl RepoSession {
             }
         };
         runtime_cell::with(|rt| rt.set_group_view(self.key(), view)).unwrap_or(false)
+    }
+
+    /// Which view shows the change at line `line` (from 1) of `path`'s text,
+    /// whose diff `slot` shows: `{ready, id}`; `ready` false while that diff
+    /// is read, `id` (as `show_commit_group_view` takes it) only when it is
+    /// another view than the one shown.
+    #[func]
+    fn changes_line_view(&self, slot: GString, path: GString, line: i64) -> VarDictionary {
+        let slot = self.slot(&slot);
+        let path = PathBuf::from(path.to_string());
+        let line = u32::try_from(line).unwrap_or(1);
+        match self
+            .with_groups_state(|s| s.line_view(slot, &path, line))
+            .unwrap_or(LineView::Shown)
+        {
+            LineView::Wait => vdict! { "ready" => false },
+            LineView::Shown => vdict! { "ready" => true },
+            LineView::In(view) => vdict! { "ready" => true, "id" => id_out(view.id()) },
+        }
     }
 
     /// Whether the chips hide (and keep the groups): while amending, or

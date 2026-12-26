@@ -29,7 +29,9 @@ mod typed;
 use super::*;
 use crate::diff::find::FindQuery;
 use crate::diff::DiffHeader;
-use crate::draft::{Caret, DiskChange, Draft, DraftBase, DraftError, EditKind, MAX_DRAFT_BYTES};
+use crate::draft::{
+    Caret, DiskChange, Draft, DraftBase, DraftError, EditKind, PutBack, MAX_DRAFT_BYTES,
+};
 use crate::files;
 use crate::jobs::JobContext;
 
@@ -106,6 +108,8 @@ pub enum DraftOp {
         at: Option<(usize, u32, u32)>,
         caret: Caret,
     },
+    /// A change of the text taken back (see [`Draft::put_back`]).
+    PutBack(Box<PutBack>),
     Undo,
     Redo,
 }
@@ -144,6 +148,10 @@ impl DraftOp {
             | Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
             Self::PasteLines { caret, .. } => Some((caret.0, caret.0)),
             Self::ReplaceFound { at: Some(at), .. } => Some((at.0, at.0)),
+            Self::PutBack(change) => {
+                let last = change.first + change.found.len().max(1) - 1;
+                Some((change.first, last))
+            }
             // Replacing every match leaves the blocks' lines (see `apply`).
             Self::ReplaceFound { at: None, .. } => None,
             Self::Undo | Self::Redo => None,
@@ -224,6 +232,7 @@ impl DraftOp {
                     draft.replace_found_outside(&query, &template, at, caret, now, blocks);
                 (count > 0).then_some(after)
             }
+            Self::PutBack(change) => draft.put_back(&change, now),
             Self::Undo => draft.undo(),
             Self::Redo => draft.redo(),
         }

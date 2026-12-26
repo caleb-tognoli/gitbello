@@ -42,9 +42,9 @@ While the view shows, each status refresh lists the working copy again: `git ls-
 
 ### An open file is a diff slot
 
-The current tab's file is `DiffSlot::Files` (`"files"`), a `FileDiff` without changes (`DiffKind::File`) whose lines all come from its "old file", shown whole, as Show file does on a rename's card. The diff viewers' calls work on it as they are: rows with syntax colours, Find in file, the minimap, the picture, the Markdown preview with its pictures, Open. It offers one column of text (`unified`), with `preview` for Markdown, or a picture alone (`single`).
+The current tab's file is `DiffSlot::Files` (`"files"`), a `FileDiff` without hunks (`DiffKind::File`) whose lines all come from its "old file", shown whole, as Show file does on a rename's card; what the text changed since the last commit is kept beside it ([Change marks](#change-marks)). The diff viewers' calls work on it as they are: rows with syntax colours, Find in file, the minimap, the picture, the Markdown preview with its pictures, Open. It offers one column of text (`unified`), with `preview` for Markdown, or a picture alone (`single`).
 
-Typing is all that writes from it: picking, staging, discarding and shelving lines and commit groups refuse the slot, hunks and Whole file don't apply to it, and git is never asked to diff it (`GitBackend::diff` fails).
+Typing, and Discard change, which types the old lines back, are all that writes from it: picking, staging, discarding and shelving lines and commit groups refuse the slot, hunks and Whole file don't apply to it, and git is never asked to diff it (`GitBackend::diff` fails).
 
 While a draft of the file is held (typed in here, or with unsaved edits from another view) the slot draws the draft's text (`OpenFiles::show_draft`, `runtime/draft/files_slot.rs`): nothing reads the file for it, and its line states and Markdown document come from that text. A file with unsaved edits is never kept a second time among the files shown before (`KEPT_BYTES`): coming back to it draws the draft again.
 
@@ -61,7 +61,7 @@ While a draft of the file is held (typed in here, or with unsaved edits from ano
 - **Path bar** (`DiffPanel.make_file`): the status icon, the path (a click on a folder or on the name shows it in the tree: [DIFF_VIEW.md](DIFF_VIEW.md#the-path)), the version's chip off the working copy (a click opens the picker), then Text / Preview for Markdown, Find in file and the options (Show minimap). A picture shows its size there. Text or Preview and Show minimap are the diffs' own saved settings: changing them here changes the diffs too.
 - **A link in a Markdown preview** to a file opens it in the preview tab.
 - **Cards** in place of what has no text or picture: "Binary · 180.0 KiB" with Open, "Large file · 12.00 MiB" with Load anyway, "Submodule · 1a2b3c4", "Repository", "Deleted", "Not in the working copy", "Not in v2.3".
-- **Menus:** a file's and a folder's ([as in every tab](MENUS_AND_TOOLTIPS.md#files-and-folders), with Show changes on a changed file and Collapse all folders on a folder), a tab's (Keep open on the preview, what a file's holds, Close, Close others, Close tabs to the right, Close all) and the text's (Copy, Find definition, Find uses, File history, Line history). They act on the version shown; what needs the file on disk is greyed "Not the working copy" there, and the history of a new or ignored file is greyed with why.
+- **Menus:** a file's and a folder's ([as in every tab](MENUS_AND_TOOLTIPS.md#files-and-folders), with Show changes on a changed file and Collapse all folders on a folder), a tab's (Keep open on the preview, what a file's holds, Close, Close others, Close tabs to the right, Close all) and the text's (Copy, on a change Open change, Discard change and Show changes, Find definition, Find uses, File history, Line history). They act on the version shown; what needs the file on disk is greyed "Not the working copy" there, and the history of a new or ignored file is greyed with why.
 - **Find definition and Line history** open in the panel under the file, reading the commit shown; Find uses and Search in files hand Search the version itself, so it follows a branch.
 - **A deleted branch or tag** read by Files and Search is said to be gone in one toast (`LostVersions`), once one of them is on screen.
 - The view reads nothing while it is not on screen (`files_set_visible`).
@@ -82,6 +82,21 @@ A text file of the working copy is typed in as the Changes diff is ([DIFF_VIEW.m
 - **What can't be typed in** (over 4 MB, UTF-16 or another encoding than UTF-8, a link) has a **lock** after its path, whose tooltip says why: "Read-only: over 4 MB". Another version has no lock: its chip says enough.
 - **The Markdown preview** shows the unsaved text; keys don't type in it.
 - **In code:** `FilesView` sets a `DiffEditing` on its panel's view (slot `files`); `UnsavedEdits.leave_files` asks before tabs close.
+
+### Change marks
+
+A text of the working copy marks what it changed since the last commit, unsaved typing included: what the Changes view would list for the file, staged or not. During a merge that is everything the merge brought in.
+
+- **The marks** are in a lane at the gutter's left edge: a bar beside lines that were added (the added colour) or changed (amber), a triangle between the lines where some were removed (the removed colour), above the first line or under the last one too. The strip at the right edge has the same three; Find's matches draw over them. The lane is there in every text, so a text never shifts when marks come or go. The mark under the mouse is wider, and a click on it opens or closes its change; the line numbers beside it still select lines.
+- **A change open:** a row with **Discard** and **×**, then the last commit's lines on the removed tint without numbers, above the new lines on the added one, with the changed words marked. The clicked line keeps its place on screen. One change is open at a time; it follows the typing and closes when its last difference goes, with another tab or version, in the Markdown preview and after a restart. Another view and back leaves it open.
+- **Old lines** can be selected and copied, not typed in. The arrow keys, Find in file, Ctrl+A and a selection begun in the file's text leave them out; one begun in them stays in them. Their menu is Copy (all of them without a selection), Discard change and Close change.
+- **Alt+Enter** (`files.toggle_change`, "Open change" or "Close change") opens or closes the change the caret is on; removed lines belong to the line after them.
+- **F7 / Shift+F7** (and Ctrl+Down / Ctrl+Up while typing) go to the next or previous change and wrap: the caret goes to its first line, and an open change moves along. Without a caret they only scroll, and Alt+Enter opens the change they went to.
+- **Escape** closes the find bar, then the change, then leaves the text.
+- **Discard change** (`files.discard_change`) types the last commit's lines back: one undo step, saved like any other typing. The caret goes to the first of them, so Ctrl+Z takes back exactly that; the change stays closed.
+- **Show changes** in the text's menu (`files.show_change`) goes to that line in Changes (in All files mode, in its card), in the commit group's view that holds it, else Ungrouped's. If Changes can't show the line in time it stays on the file. Back returns to the line in Files.
+- **No marks,** with the reason on the greyed actions: another version ("Only in the working copy"), a new file ("New file"), a conflicted one ("Resolve conflicts first"), a file that can't be typed in ("Read-only"), the Markdown preview ("Switch to Text"), else "No changes in this file". While the last commit's file is read it is "Reading the last commit", on an SSH host out of reach "Disconnected from ‹host›"; the marks shown stay meanwhile.
+- **In code:** `files_view/changes.rs` (`TextChanges`) compares the text with the last commit's with the draft's own diff (`draft/xdiff.rs`), again only around the lines a key touched. `runtime/files_view/marks.rs` says what a file is compared with (`compared`, from the status) and reads it in a job, the first comparison included; an unchanged file reads nothing, its marks start from the text on disk. The open change's rows are layout rows (`LayoutRow::ChangeBar`, kind 6 in GDScript, and `LayoutRow::OldLine`); `DiffChanges` (`godot/ui/diff_view/diff_changes.gd`, `DiffView.changes`, null in every other view) goes between rows and lines, draws the lane and handles the open change. A tab's place is saved in lines, not rows.
 
 ### Open in Files
 
@@ -109,8 +124,9 @@ A text file of the working copy is typed in as the Changes diff is ([DIFF_VIEW.m
 - `files_view/tree.rs`: `FilesTree`, the rows cut from a listing by the open folders and the filter, and what ignored folders hold.
 - `files_view/version.rs`: `Version`. `files_view/tabs.rs`: `Tabs`. `files_view/saved.rs`: the saved state as TOML.
 - `files_view/open_file.rs`: `Request::read` reads a file with all its viewer needs: syntax, line states, the Markdown document or the picture.
+- `files_view/changes.rs`: `TextChanges`, what a text changed since the last commit, and the open change.
 - `backend/files_view.rs`: `index_files`, `commit_files` and `entry_at` (what git has at one path).
-- `runtime/files_view.rs`: `FilesView` (`RepoState::files_view`): the version, the lists, their pace. `runtime/files_view/open.rs`: the tabs and the open file. `runtime/locate_file.rs`: whether the version shown has a file, and the last commit that has a deleted one (`GitBackend::last_commit_with`). Its jobs (`read files view`) hand their results over a channel, taken in by `Runtime::poll`; a read nobody waits for any more is cancelled.
+- `runtime/files_view.rs`: `FilesView` (`RepoState::files_view`): the version, the lists, their pace. `runtime/files_view/open.rs`: the tabs and the open file. `runtime/files_view/marks.rs`: what its marks compare with. `runtime/locate_file.rs`: whether the version shown has a file, and the last commit that has a deleted one (`GitBackend::last_commit_with`). Its jobs (`read files view`) hand their results over a channel, taken in by `Runtime::poll`; a read nobody waits for any more is cancelled.
 - Every file is read through `gitbello_core::files`, so repositories on SSH hosts show the same. There a file's time is to the second, and files a sparse checkout leaves out are not looked for.
 - `gitbello-cli files <root>` prints the tree, or a file as the view opens it (`--show`), with `--time`.
 
@@ -130,6 +146,7 @@ On `RepoSession`; each call's comment says what it returns.
 | `files_state()`, `files_restore(state)` | save and restore |
 | `files_tree_info()`, `files_tree_rows(start, count)`, `files_tree_row_of(path)`, `files_tree_row_showing(path)`, `files_tree_parent(row)` | the rows (`row_showing`: also the joined row a folder is on) |
 | `files_tree_set_open(path, open)`, `files_tree_collapse_all()`, `files_tree_reveal(path)`, `files_set_filter(text)` | open, close, filter |
+| `files_changes()`, `files_change_at(line)`, `files_change_line(index)`, `files_open_change(index)`, `files_step_change(from, forward)`, `files_old_text()`, `files_discard_change(index, caret)` | the [change marks](#change-marks) |
 | `slot_diff_info("files")`, `slot_diff_lines("files", …)`, `set_find("files", …)`… | the open file |
 | `Core.files_show_ignored()`, `Core.set_files_show_ignored(on)` | the setting |
 
@@ -137,5 +154,6 @@ Signals: `files_tree_changed`, `files_view_changed` (version or tabs), `files_fi
 
 ## Limits
 
+- Without marks, as if nothing changed: an ignored file, one with hidden edits, one whose type changed (a link that is now a file) and one git converts (`ident`, a filter such as Git LFS).
 - On Linux the watcher skips ignored folders, so changes in an open one show at the next refresh or focus.
 - An ignored or untracked link outside a folder read on its own shows as a file until it is opened.

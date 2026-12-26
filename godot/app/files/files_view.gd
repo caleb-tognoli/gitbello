@@ -9,6 +9,8 @@ extends VBoxContainer
 ## diff"): the worktree's one unsaved text of that file, which Changes and
 ## Search show too. A dot marks the files with unsaved edits, a lock those
 ## that can't be typed in; closing a tab or the view asks about its files'.
+## Marks beside its lines show what the text changed since the last commit;
+## one opens into its old lines, with Discard (`DiffChanges`).
 ## Core keeps the version, the open folders and the tabs; this view
 ## shows them and passes on what is asked.
 ##
@@ -27,6 +29,12 @@ const READ_ONLY_TIPS: Dictionary[String, String] = {
 	"utf16": "Read-only: UTF-16",
 	"not_utf8": "Read-only: not UTF-8",
 	"link": "Read-only: a link",
+}
+## Why the file shown has no change marks: `no_marks` in `files_changes`.
+const NO_MARKS: Dictionary[String, String] = {
+	"new": "New file",
+	"conflicted": "Resolve conflicts first",
+	"read_only": "Read-only",
 }
 ## What a file that shows no text or picture says: `kind` in `files_info`.
 const CARD_KINDS: PackedStringArray = ["binary", "too_large", "missing", "submodule", "repo"]
@@ -191,10 +199,14 @@ func _wire_panel() -> void:
 	_panel.view().editor = DiffEditing.new(_panel.view())
 	_panel.view().editor.slot = SLOT
 	_panel.view().editor.session = session
+	_panel.view().changes = DiffChanges.new(_panel.view())
+	_panel.view().changes.session = session
+	_panel.view().changes.refresh = _show_file
 	_panel.disk_action.connect(_on_disk_action)
 	_panel.view().gui_input.connect(_on_file_key)
-	_panel.view().context_menu_requested.connect(func(_row: int, at: Vector2) -> void:
-		_menu.open(Menus.files_text(), _panel.view().get_screen_position() + at))
+	_panel.view().context_menu_requested.connect(func(row: int, at: Vector2) -> void:
+		var items: Array = Menus.files_old_lines() if _panel.view().changes.is_extra(row) else Menus.files_text()
+		_menu.open(items, _panel.view().get_screen_position() + at))
 	_panel.versioned_path().path.path_clicked.connect(show_in_tree)
 	_panel.versioned_path().path.menu_requested.connect(func(path: String, at: Vector2) -> void:
 		if path.ends_with("/"):
@@ -243,6 +255,7 @@ func set_session(value: RepoSession) -> void:
 	if _panel.versioned_path() != null:
 		_panel.versioned_path().chip.session = session
 		_panel.view().editor.session = session
+		_panel.view().changes.session = session
 	if session != null:
 		session.files_tree_changed.connect(_on_tree_changed)
 		session.files_view_changed.connect(_on_view_changed)
@@ -353,7 +366,7 @@ func is_returning() -> bool:
 
 ## What tells the version, file and line on screen from others.
 func place_key() -> String:
-	var line: int = _panel.view().cursor if not _shown.is_empty() else -1
+	var line: int = caret_line() if not _shown.is_empty() else -1
 	return "|".join([version(), current_path(), str(line)])
 
 
@@ -803,6 +816,9 @@ func _show_file() -> void:
 		_text_path = ""
 		_panel.mode_once = ""
 	_panel.show_info(shown)
+	if _panel.showing_preview():
+		# The preview has no lines to open it over.
+		session.files_open_change(-1)
 	_show_draft_state()
 	if String(shown["state"]) != "ready" or kind.is_empty():
 		return
@@ -820,11 +836,10 @@ func _show_file() -> void:
 			_take_text_focus()
 	if _go_line > 0 and _go_path == path and _panel.view().row_count() > 0:
 		go_to_line(_go_line)
-		var line: int = _panel.view().cursor
-		if _panel.view().put_caret_on(line, _go_word):
+		if _panel.view().put_caret_on(_panel.view().cursor, _go_word):
 			_panel.view().editor.pointer_selected()
 		elif _can_type():
-			_type_at(Vector2i(line, 0))
+			_type_at(Vector2i(caret_line(), 0))
 		_go_line = 0
 		if _list.has_focus():
 			_take_text_focus()
@@ -876,8 +891,79 @@ func retry() -> void:
 ## Puts the caret on `line` (from 1) of the text shown, in the middle.
 func go_to_line(line: int) -> void:
 	var view: DiffView = _panel.view()
-	view.select_only(clampi(line - 1, 0, view.row_count() - 1))
+	view.select_only(clampi(view.changes.row_of_line(line - 1), 0, view.row_count() - 1))
 	view.set_scroll_offset(view.cursor * view.row_height() - (view.size.y - view.row_height()) / 2.0)
+
+
+# --- Changes since the last commit ---------------------------------------------------
+
+## The line of the text (from 0) the caret or the selected line is on, or -1.
+func caret_line() -> int:
+	var view: DiffView = _panel.view()
+	return view.changes.line_of_row(view.cursor) if view.cursor >= 0 else -1
+
+
+## Opens the change the caret is on, or closes it, or the open one when the
+## caret is on none.
+func toggle_change() -> void:
+	var changes: DiffChanges = _panel.view().changes
+	var index: int = changes.at_caret()
+	changes.toggle(index if index >= 0 else changes.open_index())
+
+
+## Whether `toggle_change` closes a change.
+func closes_change() -> bool:
+	var changes: DiffChanges = _panel.view().changes
+	return changes.open_index() >= 0 and changes.at_caret() in [-1, changes.open_index()]
+
+
+func can_toggle_change() -> bool:
+	return is_on_change() or (changes_reason().is_empty() and closes_change())
+
+
+## Whether the caret is on a change of the text shown.
+func is_on_change() -> bool:
+	return changes_reason().is_empty() and _panel.view().changes.at_caret() >= 0
+
+
+## Why the text shown has no changes to step through (a key), or "".
+func changes_reason() -> String:
+	if session == null or current_path().is_empty():
+		return "No file open"
+	if not is_working():
+		return "Only in the working copy"
+	if _panel.showing_preview():
+		return "Switch to Text"
+	var changes: Dictionary = session.files_changes()
+	if int(changes["count"]) > 0 and _panel.view().row_count() > 0:
+		return ""
+	var why: String = NO_MARKS.get(String(changes["no_marks"]), "")
+	if not why.is_empty():
+		return why
+	return "Reading the last commit" if bool(changes["reading"]) else "No changes in this file"
+
+
+## Why the caret has no change to open (a key), or "".
+func change_reason() -> String:
+	var why: String = changes_reason()
+	return why if not why.is_empty() or can_toggle_change() else "Put the caret on a change"
+
+
+## Why the caret's change can't be put back (a key), or "".
+func discard_reason() -> String:
+	var why: String = changes_reason()
+	if not why.is_empty():
+		return why
+	if not is_on_change():
+		return "Put the caret on a change"
+	if bool(session.files_changes()["reading"]):
+		return "Reading the last commit"
+	return "" if _can_type() else "Read-only"
+
+
+## Puts the caret's change back to the last commit's lines.
+func discard_change() -> void:
+	_panel.view().changes.discard(_panel.view().changes.at_caret())
 
 
 # --- Typing ------------------------------------------------------------------------
@@ -898,7 +984,7 @@ func _enter_text() -> void:
 	var view: DiffView = _panel.view()
 	if view.editor.is_active():
 		return
-	var line: int = maxi(view.cursor, 0)
+	var line: int = maxi(caret_line(), 0)
 	if _can_type():
 		_type_at(Vector2i(line, _left_at.y if _left_at.x == line else 0))
 	elif view.cursor < 0:
@@ -944,8 +1030,9 @@ func _remember() -> void:
 	if _panel.showing_preview():
 		state["document"] = _panel.markdown_view().scroll_vertical
 	elif view.row_count() > 0:
-		state["top"] = view.scroll_offset() / view.row_height()
-		state["caret"] = view.cursor
+		# Lines of the file: an open change's rows are gone when it is back.
+		state["top"] = view.changes.top_line()
+		state["caret"] = caret_line()
 		state["column"] = view.editor.caret().y if view.editor.is_active() else 0
 	session.files_set_tab_view(int(_shown["id"]), JSON.stringify(state))
 
@@ -955,9 +1042,10 @@ func _bring_back(saved: String) -> void:
 	var view: DiffView = _panel.view()
 	_left_at = Vector2i(int(state.get("caret", -1)), int(state.get("column", 0)))
 	if state.has("top") and view.row_count() > 0:
-		if int(state["caret"]) >= 0 and int(state["caret"]) < view.row_count():
-			view.select_only(int(state["caret"]))
-		view.set_scroll_offset(float(state["top"]) * view.row_height())
+		var row: int = view.changes.row_of_line(int(state["caret"]))
+		if row >= 0 and row < view.row_count():
+			view.select_only(row)
+		view.changes.scroll_to_line(float(state["top"]))
 	if state.has("document") and _panel.showing_preview():
 		_panel.markdown_view().scroll_back_to(int(state["document"]))
 

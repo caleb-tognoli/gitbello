@@ -151,8 +151,8 @@ func arrive(last: bool, column: int) -> void:
 		_show())
 
 
-## Puts the caret at draft position `at`.
-func place(at: Vector2i) -> void:
+## Puts the caret at draft position `at`, scrolled to unless `scroll` is off.
+func place(at: Vector2i, scroll: bool = true) -> void:
 	if not editable():
 		return
 	var lines: int = _lines()
@@ -160,8 +160,17 @@ func place(at: Vector2i) -> void:
 	_anchor = _caret
 	_goal = -1
 	_active = true
-	_scroll = true
+	_scroll = scroll
 	_show()
+
+
+## The file was edited from outside the keys (a change put back): the caret
+## goes to `result`, as after a typed edit.
+func take(result: Vector2i) -> void:
+	if result.x < 0 and (not editable() or bool(session.draft_status().get("ready", false))):
+		return
+	_active = true
+	_edited(result)
 
 
 ## Aims typing at this card's file and runs `then` (Find's Replace in a card
@@ -674,6 +683,9 @@ func _to_end_row(last: bool, extend: bool) -> void:
 
 ## Ctrl+Up/Down: the first line of the previous or next change, centred.
 func _jump_to_change(forward: bool) -> void:
+	if _view.changes != null:
+		_view.changes.step(forward)
+		return
 	var row: int = _row_of(_caret.x)
 	if row < 0 or not _view.change_source.is_valid():
 		return
@@ -764,7 +776,6 @@ func _open_gap(line: int) -> void:
 		_show()
 
 
-## The row showing draft line `line`, or -1 when no row does.
 ## The row showing draft line `line`, or -1 when no row does (in a folded
 ## gap, or a conflict block's).
 func row_of(line: int) -> int:
@@ -774,6 +785,9 @@ func row_of(line: int) -> int:
 func _row_of(line: int) -> int:
 	if line < 0:
 		return -1
+	if _view.changes != null:
+		var shown: int = _view.changes.row_of_line(line)
+		return shown if shown < _view.row_count() else -1
 	var row: int = _next_editable(_lower_row(line))
 	return row if row < _view.row_count() and _view.editable_line(row) == line else -1
 
@@ -809,14 +823,18 @@ func _lower_row(line: int) -> int:
 func _next_editable(row: int, end: int = -1) -> int:
 	var limit: int = _view.row_count() if end < 0 else end
 	var at: int = maxi(row, 0)
+	if _view.changes != null:
+		at = _view.changes.past_open(at, true)
 	while at < limit and _view.editable_line(at) < 0:
 		at += 1
-	return at
+	return mini(at, maxi(limit, row))
 
 
 ## The last row at or before `row` showing a line of the file, or -1.
 func _prev_editable(row: int) -> int:
 	var at: int = mini(row, _view.row_count() - 1)
+	if _view.changes != null and at >= 0:
+		at = _view.changes.past_open(at, false)
 	while at >= 0 and _view.editable_line(at) < 0:
 		at -= 1
 	return at

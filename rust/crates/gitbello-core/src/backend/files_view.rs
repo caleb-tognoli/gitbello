@@ -51,6 +51,24 @@ impl CliBackend {
         Ok(parse_entry(&out.stdout, path))
     }
 
+    pub(super) fn converts_impl(
+        &self,
+        toplevel: &Path,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        let args = [
+            "check-attr",
+            "-z",
+            "filter",
+            "working-tree-encoding",
+            "ident",
+            "--",
+            path,
+        ];
+        Ok(any_attribute(&self.read(toplevel, &args, cancel)?.stdout))
+    }
+
     pub(super) fn last_commit_with_impl(
         &self,
         toplevel: &Path,
@@ -85,5 +103,33 @@ impl CliBackend {
             }
         }
         Ok(None)
+    }
+}
+
+/// Whether `git check-attr -z` (`<path> NUL <attribute> NUL <value> NUL`)
+/// names a value for any attribute.
+fn any_attribute(output: &[u8]) -> bool {
+    let fields: Vec<&[u8]> = output.split(|&b| b == 0).collect();
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .any(|record| !matches!(record[2], b"unspecified" | b"unset" | b""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::any_attribute;
+
+    #[test]
+    fn attributes_without_a_value_say_nothing() {
+        let of = |filter: &str| {
+            let encoding = "a.txt\0working-tree-encoding\0unspecified\0";
+            any_attribute(format!("a.txt\0filter\0{filter}\0{encoding}").as_bytes())
+        };
+        assert!(!of("unspecified"));
+        assert!(!of("unset"));
+        assert!(of("lfs"));
+        assert!(!any_attribute(b""));
     }
 }

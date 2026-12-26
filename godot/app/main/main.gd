@@ -1715,7 +1715,7 @@ func _register_actions() -> void:
 			func() -> String: return Actions.get_action(_open_action()).disabled_reason())
 	Actions.register(&"diff.copy", "Copy", "Edit",
 			func() -> void: _focused_diff().copy_selection(), PackedStringArray(["Ctrl+C"]),
-			func() -> bool: return _focused_diff() != null and _focused_diff().has_selection())
+			func() -> bool: return _focused_diff() != null and _focused_diff().can_copy())
 	Actions.register(&"diff.select_all", "Select all", "Edit",
 			func() -> void: _focused_diff().select_all(), PackedStringArray(["Ctrl+A"]),
 			func() -> bool: return _focused_diff() != null and _focused_diff().row_count() > 0)
@@ -1751,7 +1751,11 @@ func _register_actions() -> void:
 		if stream != null:
 			return stream.entry_count() > 0
 		return _preview_panel() != null or _navigable_diff() != null
-	var no_jump: Callable = _says("Select a file with changes")
+	var no_jump: Callable = func() -> String:
+		var view: WorktreeView = current_view()
+		if view != null and view.view == WorktreeView.View.FILES and _focused_diff() in [null, view.files_view().panel().view()]:
+			return _unread_reason(view.files_view().changes_reason())
+		return "Select a file with changes"
 	Actions.register(&"diff.next_change", "Next change", "View",
 			func() -> void: _jump_to_change(true), PackedStringArray(["F7"]), can_jump, no_jump)
 	Actions.register(&"diff.previous_change", "Previous change", "View",
@@ -3798,7 +3802,7 @@ func _navigable_diff() -> DiffView:
 			if _acts_on(panel) and panel.is_visible_in_tree() and panel.view().row_count() > 0:
 				diff = panel.view()
 				break
-	return diff if diff != null and diff.row_count() > 0 and diff.change_source.is_valid() else null
+	return diff if diff != null and diff.row_count() > 0 and diff.has_changes() else null
 
 
 ## The diff whose caret or selection is on a moved line (the other end
@@ -4502,13 +4506,31 @@ func _register_files_actions() -> void:
 	var changed: Callable = func() -> bool:
 		return shown.call() and files.call().is_working() and files.call().is_changed()
 	Actions.register(&"files.show_changes", "Show the file's changes", "Files",
-			func() -> void:
-				var view: WorktreeView = page.call()
-				var path: String = view.files_view().current_path()
-				view.show_view(WorktreeView.View.CHANGES)
-				view.changes().reveal_path(path),
+			func() -> void: page.call().show_changes_of(files.call().current_path()),
 			PackedStringArray(), changed, func() -> String: return _or(not_shown.call(), "Select a changed file"))
 	Actions.set_visible(&"files.show_changes", changed)
+	# The change the caret is on; in the text's menu only then.
+	var on_change: Callable = func() -> bool: return shown.call() and files.call().is_on_change()
+	var can_toggle: Callable = func() -> bool: return shown.call() and files.call().can_toggle_change()
+	Actions.register(&"files.toggle_change", "Open change", "Files",
+			func() -> void: files.call().toggle_change(), PackedStringArray(["Alt+Enter"]), can_toggle,
+			func() -> String:
+				return _or(not_shown.call(), _unread_reason(files.call().change_reason()) if is_ready.call() else ""))
+	Actions.get_action(&"files.toggle_change").dynamic_label = func() -> String:
+		return "Close change" if shown.call() and files.call().closes_change() else ""
+	Actions.set_visible(&"files.toggle_change", can_toggle)
+	Actions.register(&"files.discard_change", "Discard change", "Files",
+			func() -> void: files.call().discard_change(), PackedStringArray(),
+			func() -> bool: return shown.call() and String(files.call().discard_reason()).is_empty(),
+			func() -> String: return _or(not_shown.call(), _unread_reason(files.call().discard_reason()) if is_ready.call() else ""))
+	Actions.set_visible(&"files.discard_change", on_change)
+	Actions.register(&"files.show_change", "Show the change in Changes", "Files",
+			func() -> void:
+				page.call().show_changes_of(files.call().current_path(), files.call().caret_line() + 1),
+			PackedStringArray(), on_change,
+			func() -> String:
+				return _or(not_shown.call(), _unread_reason(files.call().change_reason()) if is_ready.call() else ""))
+	Actions.set_visible(&"files.show_change", on_change)
 	# The tabs' menu; it opens on the current tab.
 	var tab: Callable = func() -> Dictionary: return files.call().current_tab() if shown.call() else {}
 	var has_tab: Callable = func() -> bool: return not tab.call().is_empty()
@@ -4536,6 +4558,13 @@ func _register_files_actions() -> void:
 				func() -> void: files.call().close_tabs(which), PackedStringArray(),
 				func() -> bool: return shown.call() and not files.call().tabs_to_close(which).is_empty(),
 				func() -> String: return none if has_tab.call() else String(no_tab.call()))
+
+
+## `why` a change can't be acted on, or that the host the last commit is still
+## to be read from can't be reached.
+func _unread_reason(why: String) -> String:
+	var host: String = current_page().disconnected_host() if current_page() != null else ""
+	return tr("Disconnected from %s") % host if why == "Reading the last commit" and not host.is_empty() else why
 
 
 ## Whether Back returns to the name before in the Definitions tab: it has

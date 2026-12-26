@@ -42,6 +42,9 @@ extends VirtualList
 ## gutter's edge instead of a +/− mark.
 ## With an `editor` (Changes' working copy), a click on the file's lines
 ## puts a text caret there and keys edit the file (see `DiffEditing`).
+## With `changes` (the Files view), marks at the gutter's edge show what the
+## file changed since the last commit, and one change can be open: a row of
+## kind 6 with its buttons, then its old lines (see `DiffChanges`).
 ## With minimap sources (`set_minimap_sources`), a `DiffMinimap` replaces the
 ## vertical scroll bar. With a `change_source`, `jump_to_change` steps through
 ## the change blocks; jumps ease (`ease_to_offset`) and any input finishes
@@ -79,6 +82,9 @@ const KIND_BASE: int = 4
 ## A note between lines: no newline at the end of the file, or (after the
 ## last line) line endings changed. Not text: never selected or copied.
 const KIND_MARKER: int = 5
+## The row of an open change's buttons (`DiffChanges`). Not text either.
+const KIND_BAR: int = 6
+const TEXTLESS_KINDS: PackedInt32Array = [KIND_HUNK, KIND_MARKER, KIND_BAR]
 ## Marker rows that span both sides side by side (a no-newline row shows on
 ## its side only).
 const SPANNING_MARKERS: PackedStringArray = ["line_endings", "bom", "encoding"]
@@ -179,6 +185,8 @@ var group_label: String = "":
 ## Typing edits the file's lines (see `DiffEditing`); null for a read-only
 ## diff.
 var editor: DiffEditing = null
+## The change marks of a whole file (see `DiffChanges`); null without them.
+var changes: DiffChanges = null
 ## The find bar (`enable_find`), or null.
 var find: DiffFind = null
 ## The find bar's current match: `(row, side, start, end)`; row -1 for none.
@@ -305,6 +313,8 @@ func _ready() -> void:
 		_set_hover([])
 		_block_hover = []
 		_mouse_at = Vector2(-1.0, -1.0)
+		if changes != null:
+			changes.hover(_mouse_at)
 		_set_link({}))
 	set_process(false)
 	_update_theme()
@@ -331,6 +341,8 @@ func _notification(what: int) -> void:
 func _draw() -> void:
 	_caret_box = Rect2()
 	super()
+	if changes != null:
+		changes.draw_lane()
 	_caret.show_at(_caret_box, _colors[&"caret_color"])
 
 
@@ -341,6 +353,10 @@ func _draw() -> void:
 func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_count: int = -1) -> void:
 	var rows_changed: bool = line_count != _line_count \
 			or (split_count if split_count >= 0 else line_count) != _split_count
+	var row_before: int = cursor
+	var count_before: int = row_count()
+	var moved: bool = changes != null and changes.rows_replaced(keep_scroll)
+	rows_changed = rows_changed or moved
 	_reloading = true
 	_link = {}
 	_pointed = {}
@@ -363,7 +379,11 @@ func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_
 	elif rows_changed:
 		# Rows mean other lines now: keep only the caret's row, so Enter can
 		# pick line after line.
-		_collapse(mini(cursor, row_count() - 1))
+		if moved:
+			row_before = changes.moved_row(row_before, count_before)
+		_collapse(mini(row_before, row_count() - 1))
+	if moved and keep_scroll:
+		changes.hold_place()
 	_minimap.reset()
 	_layout_minimap()
 	_minimap.rows_shown()
@@ -576,6 +596,8 @@ func _ease_step(offset: float) -> void:
 ## it went to last while the diff has not scrolled since, else from the
 ## middle row. False without changes.
 func jump_to_change(forward: bool) -> bool:
+	if changes != null:
+		return changes.step(forward)
 	if not change_source.is_valid() or row_count() == 0:
 		return false
 	var from: int = _change_row
@@ -707,6 +729,11 @@ func selected_or_cursor() -> PackedInt32Array:
 	return lines
 
 
+## Whether F7 has changes to step through here.
+func has_changes() -> bool:
+	return changes.count() > 0 if changes != null else change_source.is_valid()
+
+
 ## Whether some text is selected.
 func has_selection() -> bool:
 	return _sel_from.x >= 0 and _sel_from != _sel_to
@@ -737,7 +764,8 @@ func selected_text() -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	for row: int in range(ends[0].x, mini(ends[1].x, row_count() - 1) + 1):
 		var data: Dictionary = _side_line(row, _sel_side)
-		if data.is_empty() or int(data.get("kind", KIND_HUNK)) in [KIND_HUNK, KIND_MARKER]:
+		if data.is_empty() or int(data.get("kind", KIND_HUNK)) in TEXTLESS_KINDS \
+				or (changes != null and changes.leaves_out(row, ends[0].x, ends[1].x)):
 			continue
 		var from: int = ends[0].y if row == ends[0].x else 0
 		var to: int = ends[1].y if row == ends[1].x else _line_width(data)
@@ -765,6 +793,13 @@ func clear_selection() -> void:
 func select_all() -> void:
 	if editor != null and editor.is_active():
 		editor.select_all()
+	elif changes != null and row_count() > 0:
+		# The file's lines, an open change's old ones left out.
+		var last: int = changes.past_open(row_count() - 1, false)
+		if last >= 0:
+			_sel_side = 0
+			_select_lines(mini(changes.past_open(0, true), last), last)
+			editor.pointer_selected()
 	elif row_count() > 0:
 		_select_lines(0, row_count() - 1)
 
@@ -905,12 +940,22 @@ func press_block(row: int, action: String) -> void:
 		block_action.emit(int(data["block"]), action)
 
 
+## Whether there is text to copy: a selection, or an open change's old lines
+## under the caret.
+func can_copy() -> bool:
+	return has_selection() or (changes != null and changes.on_old_lines())
+
+
 ## Copies the selected text (while editing, the file's text: the caret's
-## line without a selection); false when nothing is selected.
+## line without a selection; on an open change's old lines without one, all
+## of them); false when nothing is selected.
 func copy_selection() -> bool:
 	if editor != null and editor.is_active():
 		return editor.copy()
 	if not has_selection():
+		if can_copy():
+			DiffEditing.clipboard_set.call(changes.old_text())
+			return true
 		return false
 	DisplayServer.clipboard_set(selected_text())
 	return true
@@ -947,7 +992,8 @@ func word_at_caret() -> String:
 ## end, name}`, or empty where there is none (a keyword, a number, text in a
 ## string or a comment).
 func name_at(row: int, side: int, column: int) -> Dictionary:
-	if not follows_names or column < 0 or column >= _line_length(row, side):
+	if not follows_names or column < 0 or column >= _line_length(row, side) \
+			or (changes != null and changes.is_extra(row)):
 		return {}
 	var data: Dictionary = _line_part(row, side, maxi(0, column - NAME_REACH), column + NAME_REACH)
 	# Columns of the line, `at` before those of `text`.
@@ -1207,10 +1253,15 @@ func _side_line(row: int, side: int) -> Dictionary:
 	return data.get("right" if side == 1 else "left", {})
 
 
+## Characters of `row`'s text (its left side's side by side).
+func row_length(row: int) -> int:
+	return _line_length(row, 0)
+
+
 ## Characters of `row`'s text on `side` (0 for headers and empty sides).
 func _line_length(row: int, side: int) -> int:
 	var data: Dictionary = _side_line(row, side)
-	if data.is_empty() or int(data.get("kind", KIND_HUNK)) in [KIND_HUNK, KIND_MARKER]:
+	if data.is_empty() or int(data.get("kind", KIND_HUNK)) in TEXTLESS_KINDS:
 		return 0
 	return _line_width(data)
 
@@ -1315,6 +1366,8 @@ func _word_at(at: Vector2i) -> Array[Vector2i]:
 
 ## Selects from `from` to `to` (the caret).
 func _select_span(from: Vector2i, to: Vector2i) -> void:
+	if changes != null and from != to:
+		to = changes.clamped(from, to)
 	_sel_from = from
 	_sel_to = to
 	cursor = to.x
@@ -1358,7 +1411,7 @@ func _selected_columns(row: int, side: int, length: int) -> Vector2i:
 	if not has_selection() or side != _sel_side:
 		return Vector2i(-1, -1)
 	var ends: Array[Vector2i] = _ordered()
-	if row < ends[0].x or row > ends[1].x:
+	if row < ends[0].x or row > ends[1].x or (changes != null and changes.leaves_out(row, ends[0].x, ends[1].x)):
 		return Vector2i(-1, -1)
 	var from: int = ends[0].y if row == ends[0].x else 0
 	var to: int = ends[1].y if row == ends[1].x else length + 1
@@ -1372,12 +1425,16 @@ func _selected_columns(row: int, side: int, length: int) -> Vector2i:
 ## `pickable`, else none. A subclass with its own gutter says how wide it is
 ## and draws it (`_draw_lead`, `_lead_pressed`, `_lead_hot`).
 func _lead_width() -> float:
+	if changes != null:
+		return changes.lead_width()
 	return _picks.size + _padding if pickable else 0.0
 
 
 ## Draws the leading gutter of row `index` in `rect`.
 func _draw_lead(index: int, _data: Dictionary, rect: Rect2) -> void:
 	draw_rect(rect, _colors[&"gutter_bg"])
+	if changes != null:
+		return
 	var state: String = row_pick(index)
 	if state.is_empty():
 		return
@@ -1512,6 +1569,18 @@ func _expander_rects(data: Dictionary, left: float, rect: Rect2) -> Array:
 		out.append([how, Rect2(x, rect.position.y, width, rect.size.y)])
 		x += width
 	return out
+
+
+## `[id, rect]` per button of an open change's row `row`: `discard` where the
+## text starts, `close` at the right.
+func change_bar_rects(row: int) -> Array:
+	var top: float = row_top(row) - scroll_offset() + 1.0
+	var height: float = row_height() - 2.0
+	var label: float = _ui_font.get_string_size(tr("Discard"), HORIZONTAL_ALIGNMENT_LEFT, -1, _ui_font_size).x
+	var width: float = roundf(label + _icon_side() + _padding * 2.5)
+	var side: float = roundf(_icon_side() + _padding)
+	return [["discard", Rect2(_text_left(0), top, width, height)],
+			["close", Rect2(content_width() - side - _padding * 0.5, top, side, height)]]
 
 
 ## `[action, rect, label]` per button of a conflict header drawn in `rect`:
@@ -1755,6 +1824,9 @@ func _draw_side(data: Dictionary, row: int, side: int, rect: Rect2, columns: int
 	if kind == KIND_MARKER:
 		_draw_marker(data, rect, gutter)
 		return
+	if kind == KIND_BAR:
+		_draw_change_bar(row, rect)
+		return
 	var baseline: float = _baseline(rect)
 	if kind == KIND_HUNK and int(data.get("block", -1)) >= 0:
 		_draw_block_header(data, row, rect)
@@ -1813,6 +1885,27 @@ func _draw_marker(data: Dictionary, rect: Rect2, gutter: float) -> void:
 	var left: float = rect.position.x + gutter
 	draw_string(_font, Vector2(left, _baseline(rect)), marker_label(data), HORIZONTAL_ALIGNMENT_LEFT,
 			maxf(0.0, rect.end.x - _padding - left), _font_size, _colors[&"hunk_color"])
+
+
+## An open change's row: Discard, greyed while it can't run, and ×.
+func _draw_change_bar(row: int, rect: Rect2) -> void:
+	var side: float = _icon_side()
+	var baseline: float = rect.position.y \
+			+ (rect.size.y + _ui_font.get_ascent(_ui_font_size) - _ui_font.get_descent(_ui_font_size)) / 2.0
+	for entry: Array in change_bar_rects(row):
+		var id: String = entry[0]
+		var button: Rect2 = entry[1]
+		var runs: bool = id == "close" or changes.can_discard_open()
+		var hovered: bool = runs and changes.hovered_button() == id
+		if id == "discard" or hovered:
+			draw_style_box(_button_hover_box if hovered else _button_box, button)
+		var color: Color = _colors[&"block_button_color"] if runs else _colors[&"expander_color"]
+		var left: float = button.get_center().x - side / 2.0 if id == "close" else button.position.x + _padding
+		draw_texture_rect(Actions.icon(&"files.discard_change") if id == "discard" else AppTheme.icon(&"Close"),
+				Rect2(left, button.get_center().y - side / 2.0, side, side), false, color)
+		if id == "discard":
+			draw_string(_ui_font, Vector2(left + side + _padding * 0.5, baseline), tr("Discard"),
+					HORIZONTAL_ALIGNMENT_LEFT, -1, _ui_font_size, color)
 
 
 ## What a marker row says: "No newline at end of file", "Line endings:
@@ -2090,6 +2183,8 @@ func _row_bg(kind: int, side: String = "") -> Color:
 			return _colors[&"block_header_bg"] if side == "header" else _colors[&"hunk_bg"]
 		KIND_MARKER:
 			return _colors[&"hunk_bg"]
+		KIND_BAR:
+			return _colors[&"block_header_bg"]
 		KIND_ADDED:
 			return _colors[&"added_bg"]
 		KIND_REMOVED:
@@ -2117,6 +2212,16 @@ func _gui_input(event: InputEvent) -> void:
 		finish_ease()
 		_pointed = {}
 	var key: InputEventKey = event as InputEventKey
+	# Escape closes the find bar, then the open change, then leaves the text.
+	if key != null and key.pressed and key.keycode == KEY_ESCAPE and changes != null \
+			and (find == null or not find.is_open()) and changes.close():
+		accept_event()
+		return
+	if key != null and key.pressed and key.keycode == KEY_ESCAPE and changes != null \
+			and find != null and find.is_open():
+		find.close()
+		accept_event()
+		return
 	# A text caret on the file's lines takes the editing keys.
 	if key != null and editor != null and editor.handle_key(key):
 		accept_event()
@@ -2177,7 +2282,10 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 	grab_focus()
 	var at: Vector2 = mouse.position
 	var row: int = row_at(at)
-	if at.x < _lead_width() and row >= 0:
+	if changes != null:
+		if changes.press(at):
+			return
+	elif at.x < _lead_width() and row >= 0:
 		_lead_pressed(row, mouse)
 		return
 	var expander: Array = _expander_at(at)
@@ -2266,6 +2374,9 @@ func _on_right_press(mouse: InputEventMouseButton) -> void:
 			var spot: Vector2i = _position_at(mouse.position, _sel_side)
 			_select_span(spot, spot)
 			editor.pointer_selected()
+		elif changes != null and changes.is_extra(row):
+			# Its Copy takes every old line.
+			_collapse(row)
 		else:
 			select_only(row)
 	_pointed = _name_under(mouse.position)
@@ -2280,6 +2391,10 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 		return
 	_dragging = false
 	_mouse_at = motion.position
+	if changes != null and changes.hover(motion.position):
+		_set_link({})
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		return
 	var expander: Array = _expander_at(motion.position)
 	_set_hover(expander)
 	_set_link(_link_under(motion.position) if motion.is_command_or_control_pressed() else {})
@@ -2425,7 +2540,7 @@ func _handle_key(key: InputEventKey) -> void:
 ## The menu acts on the selected text, or on the caret while editing: both
 ## stay. Without either it takes the cursor's line, as a right-click does.
 func _select_for_menu(row: int) -> void:
-	if not is_editing() and not has_selection():
+	if not is_editing() and not has_selection() and not (changes != null and changes.is_extra(row)):
 		super(row)
 
 
@@ -2434,6 +2549,8 @@ func _select_for_menu(row: int) -> void:
 func _move_cursor(row: int, extend: bool) -> void:
 	_keyboard_caret = true
 	_caret.restart()
+	if changes != null:
+		row = changes.stepped_over(cursor, row)
 	if extend and _anchor >= 0:
 		_select_lines(_anchor, row)
 	else:
@@ -2444,6 +2561,9 @@ func _move_cursor(row: int, extend: bool) -> void:
 
 ## Ctrl+A.
 func _select_range(from: int, to: int, _keep: bool) -> void:
+	if changes != null:
+		select_all()
+		return
 	_select_lines(from, to)
 
 
@@ -2469,7 +2589,7 @@ func _update_theme() -> void:
 	_char_width = _font.get_char_size(ord("M"), _font_size).x
 	_padding = float(get_theme_constant(&"padding", DIFF_THEME_TYPE))
 	for color_name: StringName in [&"text_color", &"background", &"line_number_color", &"hunk_color", &"hunk_bg",
-			&"added_bg", &"removed_bg", &"added_mark", &"removed_mark", &"gutter_bg", &"empty_bg",
+			&"added_bg", &"removed_bg", &"added_mark", &"removed_mark", &"changed_mark", &"gutter_bg", &"empty_bg",
 			&"added_hl_bg", &"removed_hl_bg", &"moved_bg", &"moved_hl_bg", &"moved_mark", &"selection_bg", &"caret_color", &"expander_color",
 			&"expander_hover_color", &"expander_hover_bg", &"base_bg", &"base_mark", &"ours_bg", &"ours_mark", &"theirs_bg", &"theirs_mark", &"block_button_bg",
 			&"block_button_hover_bg", &"block_button_color", &"block_header_bg", &"block_header_color",

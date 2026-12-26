@@ -41,6 +41,7 @@ A folder   Open in ▸, Copy path ▸ | Open in Files, Commit history, Search in
 
 - **Copy path ▸** Relative (`diff.copy_path`: from the top of the worktree with `/`, a folder's ending in one, as the filters match it) or Absolute (`diff.copy_full_path`).
 - **Open in Files** (`files.open`) opens a file, or shows a folder in the tree, in the version on screen ([FILES_VIEW.md](FILES_VIEW.md#open-in-files)).
+- **A text in Files** has Open change (Close change), Discard change and Show changes after Copy and Select all, on a change only; on the old lines of an open change the menu is only Copy, Discard change and Close change ([FILES_VIEW.md](FILES_VIEW.md#change-marks)).
 - **Commit history** (`history.of_path`) is History with that path ([HISTORY.md](HISTORY.md#search)); **File history** opens the file's own view.
 - **Search in files** (`search.in_folder`) searches in that folder, in the version on screen. Left out in Shelves, which Search can't read.
 - **What hides it:** Ignore ▸ and Fold file… in Changes, Fold file… and Fold folder… in a commit's and Compare's.

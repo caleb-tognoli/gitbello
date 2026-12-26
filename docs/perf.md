@@ -2087,6 +2087,8 @@ one's file is read.
 |---|---|---|---|---|---|---|
 | median | 3.3-3.7 ms | 37-38 ms | 36 ms | 34-35 ms | 52-57 ms | 58-59 ms |
 
+The marks of what changed since the last commit (the 140 lines are 140 changes, compared again around the typed line on every key) add about 0.4 ms to a key in Files alone: 4.7 ms with them, 4.2 ms in the build before them (2026-12-26, the middle of three runs' medians each, the two builds in turn; 6.9 ms the longest key of either). Holding Down through the tree above, whose files have no changes, stays at 5.9 ms a frame, 6.2 ms at most (two runs each).
+
 Files draws the draft's text alone; what a key costs beside Changes is the diff. The process holds 34 MB, 77 MB with 20 files of 1 MiB unsaved and 74-78 MB with a tab in Files for each: an unsaved file's text is not kept again for its tab.
 
 ## The shown worktree's jobs first

@@ -118,6 +118,20 @@ struct Step {
     at: Instant,
 }
 
+/// A change of the text to take back ([`Draft::put_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBack {
+    /// The line it starts at.
+    pub first: usize,
+    /// The lines it stands for, as they were when it was found.
+    pub found: Vec<String>,
+    /// The lines that take their place, with their own endings.
+    pub lines: Vec<(String, Ending)>,
+    /// The ending the line before them has where they come from.
+    pub before: Option<Ending>,
+    pub caret: Caret,
+}
+
 /// What a read of the file on disk found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskChange {
@@ -983,6 +997,66 @@ impl Draft {
         };
         let after = (line, caret.1.min(self.line_width(line)));
         self.record(EditKind::Other, edit, caret, after, now, false);
+        Some(after)
+    }
+
+    /// Puts a change's lines back (one undo step); the caret goes to the
+    /// first of them. They take the file's ending when it has one kind, and
+    /// keep their own otherwise; at the end of the file its last line ends
+    /// as theirs did. `None` when the text no longer has the change.
+    pub fn put_back(&mut self, change: &PutBack, now: Instant) -> Option<Caret> {
+        let shown = self.line_count();
+        let (first, end) = (change.first, change.first + change.found.len());
+        let here = self.lines[..shown].get(first..end)?;
+        if !here.iter().map(|l| &l.text).eq(&change.found) {
+            return None;
+        }
+        let has = |ending| self.lines.iter().any(|l| l.ending == ending);
+        let only = match (has(Ending::Lf), has(Ending::CrLf)) {
+            (true, false) => Some(Ending::Lf),
+            (false, true) => Some(Ending::CrLf),
+            _ => None,
+        };
+        let line_break = |own: Ending| match (only, own) {
+            (Some(only), _) => only,
+            (None, Ending::None) => self.eol,
+            (None, own) => own,
+        };
+        let put = change.lines.iter().map(|(text, ending)| Line {
+            text: text.clone(),
+            ending: line_break(*ending),
+        });
+        let mut lines: Vec<Line> = put.collect();
+        let mut from = first;
+        let mut to = end;
+        if end == shown {
+            to = self.lines.len();
+            let last = change.lines.last().map(|(_, ending)| *ending);
+            let ends = last.or(change.before).unwrap_or(Ending::None);
+            if let Some(at) = first.checked_sub(1) {
+                let mut above = self.lines[at].clone();
+                if above.ending == Ending::None {
+                    above.ending = line_break(change.before.unwrap_or(Ending::None));
+                }
+                lines.insert(0, above);
+                from = at;
+            }
+            match lines.last_mut() {
+                Some(line) if ends == Ending::None => line.ending = Ending::None,
+                _ => lines.push(Line {
+                    text: String::new(),
+                    ending: Ending::None,
+                }),
+            }
+        }
+        let count = lines.len();
+        let edit = Edit {
+            first: from,
+            count,
+            lines: self.lines.splice(from..to, lines).collect(),
+        };
+        let after = (first.min(self.line_count().max(1) - 1), 0);
+        self.record(EditKind::Other, edit, change.caret, after, now, true);
         Some(after)
     }
 

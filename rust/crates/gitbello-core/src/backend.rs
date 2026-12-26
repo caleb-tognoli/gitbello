@@ -279,6 +279,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Option<Vec<u8>>, GitError> {
         Ok(None)
     }
+    /// Whether git converts the file at `path` between the working copy and
+    /// its commits beyond line endings (a filter such as Git LFS, another
+    /// encoding, `$Id$`).
+    fn converts(
+        &self,
+        _toplevel: &Path,
+        _path: &str,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Ok(false)
+    }
     /// The blob `spec` names (`<rev>:<path>`, `:<path>` for the index) with
     /// its id, in one read; only its size when larger than `limit` bytes.
     fn blob_at(
@@ -2636,6 +2647,15 @@ impl GitBackend for CliBackend {
             .args(["cat-file", "blob", oid])
             .stream()?;
         read_head(stream, bytes, cancel)
+    }
+
+    fn converts(
+        &self,
+        toplevel: &Path,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        self.converts_impl(toplevel, path, cancel)
     }
 
     fn blob_at(

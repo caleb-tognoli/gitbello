@@ -865,6 +865,17 @@ impl Views {
     }
 }
 
+/// Where Changes shows a line of a file: [`RepoState::line_view`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineView {
+    /// Its diff is still being read, or not shown at all.
+    Wait,
+    /// In the view shown now (or there are no views).
+    Shown,
+    /// In another commit group's view, or Ungrouped's.
+    In(GroupView),
+}
+
 impl RepoState {
     /// The commit group view the Changes view shows: `None` with fewer
     /// than two groups (and while amending or with the check boxes locked),
@@ -896,6 +907,48 @@ impl RepoState {
             self.group_views.ungrouped = false;
         }
         self.group_views.listed = self.group_view().is_some();
+    }
+
+    /// The view that shows the change at line `line` (from 1) of `path`'s
+    /// text, or the one nearest to it. Which group holds it is only known
+    /// once `slot` shows the file's diff; before that, a view that shows
+    /// the file.
+    pub fn line_view(&self, slot: DiffSlot, path: &Path, line: u32) -> LineView {
+        let shown = self.group_view();
+        let view_of = |id: Option<GroupId>| id.map_or(GroupView::Ungrouped, GroupView::Group);
+        if shown.is_some_and(|view| !self.selection.view_holds(view, path)) {
+            return LineView::In(view_of(self.selection.file_groups(path).first().copied()));
+        }
+        // The old file's read can still add a row at the end, which drops
+        // the selected lines.
+        let settled = |d: &DiffState| {
+            let reads_old = d.old_job.is_some() || d.states_read_old && d.states_job.is_some();
+            !d.loading && !reads_old && d.view_spec == self.view_spec(&d.target)
+        };
+        let Some((state, diff)) = self
+            .diff_in(slot)
+            .filter(|d| d.target.path == path && settled(d))
+            .and_then(|d| Some((d, d.diff.as_ref()?)))
+        else {
+            return LineView::Wait;
+        };
+        let Some(shown) = shown else {
+            return LineView::Shown;
+        };
+        let full = match &state.view {
+            Some(view) if state.view_live => view.full.as_ref(),
+            // Unsaved typing: its lines join the view shown.
+            Some(_) => return LineView::Shown,
+            None => diff,
+        };
+        let Some(row) = change_near(full, line) else {
+            return LineView::Shown;
+        };
+        let owners = self.selection.line_groups(path, full);
+        match view_of(owners.get(row).copied().flatten()) {
+            view if view == shown => LineView::Shown,
+            view => LineView::In(view),
+        }
     }
 
     /// The files and changed lines `view` holds (`lines` is `None` while a
@@ -974,6 +1027,28 @@ impl RepoState {
             None => self.selection.line_groups(path, shown),
         }
     }
+}
+
+/// The changed row of `diff` nearest to line `line` of the new text: an
+/// added line, else removed ones, which stand before the line after them.
+fn change_near(diff: &FileDiff, line: u32) -> Option<usize> {
+    let mut after = u32::MAX;
+    let mut nearest: Option<((u32, bool), usize)> = None;
+    for row in (0..diff.line_count()).rev() {
+        let Some(shown) = diff.line(row) else {
+            continue;
+        };
+        let at = shown.new_line.unwrap_or(after);
+        after = at;
+        let removed = shown.kind == LineKind::Removed;
+        if removed || shown.kind == LineKind::Added {
+            let key = (at.abs_diff(line), removed);
+            if nearest.is_none_or(|(best, _)| key <= best) {
+                nearest = Some((key, row));
+            }
+        }
+    }
+    nearest.map(|(_, row)| row)
 }
 
 /// Picks of the diff in `slot` shown as a view: the full diff's line

@@ -5,6 +5,7 @@
 //! version's file has no draft.
 
 use super::*;
+use crate::runtime::files_view::sync_changes;
 
 impl RepoState {
     /// The working copy's file the Files view shows, if it shows one.
@@ -57,11 +58,13 @@ impl RepoState {
             leave_draft(scheduler, self, DiffSlot::Files);
             return released;
         }
+        let caret = view.caret.map(|(line, _)| line);
         let changed = files.show_draft(text, generation);
         if changed {
             submit_file_states(scheduler, &self.key, files.file_mut());
         }
-        changed
+        let shows = files.is_visible();
+        shows && sync_changes(self, caret) || changed
     }
 }
 
@@ -120,6 +123,7 @@ pub(super) fn show_files_disk(
     if files.show_last_read(text.as_ref()) {
         submit_file_states(scheduler, &state.key, files.file_mut());
     }
+    sync_changes(state, None);
 }
 
 /// Finds the line states of the draft's text the Files slot draws, and a

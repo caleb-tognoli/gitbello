@@ -3563,7 +3563,8 @@ impl RepoSession {
 
     /// The marks of a whole diff in `buckets` slices from the top: one byte
     /// of flags each, 1 added, 2 removed, 4 conflict, 8 left out of the
-    /// commit, 16 resolved this session. With `whole_file`, the strip spans
+    /// commit, 16 resolved this session, 32 moved, 64 changed (the Files
+    /// view's marks). With `whole_file`, the strip spans
     /// the file: the lines collapsed gaps hide take their room.
     #[func]
     fn diff_overview(
@@ -4541,6 +4542,77 @@ impl RepoSession {
     fn files_set_tab_view(&self, id: i64, view: GString) {
         let view = view.to_string();
         self.files_tab(id, |rt, tab| rt.set_files_tab_view(&self.key, tab, &view));
+    }
+
+    /// See `convert::files_changes`.
+    #[func]
+    fn files_changes(&self) -> VarDictionary {
+        self.read(|s| convert::files_changes(s.files_view()))
+            .unwrap_or_else(|| convert::files_changes(None))
+    }
+
+    /// The change that line `line` (from 0) of the Files view's text stands
+    /// for, lines removed beside it included; -1 for none.
+    #[func]
+    fn files_change_at(&self, line: i64) -> i64 {
+        let Ok(line) = usize::try_from(line) else {
+            return -1;
+        };
+        self.read(|s| s.files_view()?.changes()?.marks(line).any())
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The line (from 0) that change `index` is gone to at, -1 without it.
+    #[func]
+    fn files_change_line(&self, index: i64) -> i64 {
+        let Ok(index) = usize::try_from(index) else {
+            return -1;
+        };
+        self.read(|s| s.files_view()?.changes()?.line_of(index))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// Opens change `index` (its old lines show above the new ones), or with
+    /// -1 closes the open one; whether that is new. The rows are others at
+    /// once; `files_file_changed` follows.
+    #[func]
+    fn files_open_change(&self, index: i64) -> bool {
+        let index = usize::try_from(index).ok();
+        runtime_cell::with(|rt| rt.open_file_change(&self.key, index)).unwrap_or(false)
+    }
+
+    /// Goes to the change after line `from` (from 0; -1: after the one last
+    /// gone to), or before it, wrapping; an open change moves along. Returns
+    /// its index, -1 without changes.
+    #[func]
+    fn files_step_change(&self, from: i64, forward: bool) -> i64 {
+        let from = usize::try_from(from).ok();
+        runtime_cell::with(|rt| rt.step_file_change(&self.key, from, forward))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The open change's old lines, as copied.
+    #[func]
+    fn files_old_text(&self) -> GString {
+        self.read(|s| Some(gstr(&s.files_view()?.changes()?.open_text())))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Puts change `index` back to the last commit's lines: one undo step of
+    /// the text. The caret after it, as for `draft_replace`.
+    #[func]
+    fn files_discard_change(&self, index: i64, caret: Vector2i) -> Vector2i {
+        let Ok(index) = usize::try_from(index) else {
+            return caret_out(None);
+        };
+        caret_out(
+            runtime_cell::with(|rt| rt.put_back_file_change(&self.key, index, caret_in(caret)))
+                .flatten(),
+        )
     }
 
     /// Reads the current file although it is `too_large`.
@@ -7864,7 +7936,7 @@ impl RepoSession {
             } else {
                 &[]
             };
-            Some(f(&DiffMinimap::new(
+            let map = DiffMinimap::new(
                 state.diff()?,
                 state.layout(),
                 state.old_file(),
@@ -7872,7 +7944,8 @@ impl RepoSession {
                 split,
                 state.syntax(),
                 state.line_states(),
-            )))
+            );
+            Some(f(&map.with_changes(state.changes())))
         })
         .flatten()
     }

@@ -25,7 +25,10 @@ use crate::files_view::tree::{FilesTree, FolderRead, Row};
 use crate::files_view::version::{ShelvedNew, Version};
 use crate::jobs::JobContext;
 
+mod marks;
 mod open;
+
+pub(super) use marks::sync_changes;
 
 /// Label of the Files view's jobs, which report through
 /// [`RuntimeEvent::FilesTreeChanged`], [`RuntimeEvent::FilesViewChanged`] and
@@ -333,6 +336,7 @@ impl FilesView {
             || self.recut;
         self.pending.is_none()
             && !self.open.is_reading()
+            && !self.is_comparing()
             && !self.is_listing()
             && self.folder_reads.is_empty()
             && !(self.version.is_working_copy() && ignored)

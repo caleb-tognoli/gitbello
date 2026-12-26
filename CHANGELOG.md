@@ -52,6 +52,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   and undo: the same unsaved text shows in Changes, the conflict resolver and Search. A dot
   marks the files with unsaved edits, and closing their tabs asks first. A lock marks a file
   that can't be typed in, with the reason in its tooltip.
+- **Marks beside the lines show what you changed since the last commit**, as you type: added,
+  changed and removed. Click a mark, or press Alt+Enter, to see the old lines above the new
+  ones; **Discard** puts them back, and Ctrl+Z takes that back.
+- F7 and Shift+F7 go from change to change, and **Show changes** in the text's menu opens the
+  line in Changes.
 - A file you click opens in one preview tab; Enter or a double-click keeps it open.
 - **Open in Files** (Ctrl+Shift+E), in every file's menu, opens the file in the version you
   are looking at, a shelf's too, on the line under the caret. On a folder it shows the folder

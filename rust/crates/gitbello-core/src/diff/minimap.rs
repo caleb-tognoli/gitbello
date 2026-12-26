@@ -6,6 +6,7 @@
 //! lines a collapsed gap hides take their room.
 
 use crate::changes::PickState;
+use crate::files_view::changes::{ChangeKind, TextChanges};
 use crate::highlight::{DiffStates, LineState, LineStates, Syntax, TokenKind};
 use crate::merge::{ConflictFile, ConflictLayout, ConflictRow, ConflictRowKind};
 
@@ -97,6 +98,10 @@ pub trait MinimapSource {
     fn gaps(&self) -> Vec<StripGap> {
         Vec::new()
     }
+    /// The strip's flags of a row (`OVERVIEW_*`): what its lines show.
+    fn strip_flags(&self, row: usize) -> u8 {
+        rows_flags(self.row(row))
+    }
 }
 
 /// A row that opens a collapsed gap ([`MinimapSource::gaps`]).
@@ -119,6 +124,7 @@ pub struct DiffMinimap<'a> {
     split: bool,
     syntax: Syntax,
     states: &'a DiffStates,
+    changes: Option<&'a TextChanges>,
 }
 
 impl<'a> DiffMinimap<'a> {
@@ -139,7 +145,26 @@ impl<'a> DiffMinimap<'a> {
             split,
             syntax,
             states,
+            changes: None,
         }
+    }
+
+    /// Marks what a whole file's text changed since the last commit: every
+    /// change on the strip, the open one's lines in the rows.
+    pub fn with_changes(mut self, changes: Option<&'a TextChanges>) -> Self {
+        self.changes = changes;
+        self
+    }
+
+    /// The strip's flags of the changes at the text's line `line` (0-based).
+    fn change_flags(&self, line: usize) -> u8 {
+        let Some(changes) = self.changes else {
+            return 0;
+        };
+        let marks = changes.marks(line);
+        let marks = [marks.within, marks.above, marks.below];
+        let kinds = marks.into_iter().flatten().map(|at| changes.kind(at));
+        kinds.fold(0, |flags, kind| flags | flag_of(kind))
     }
 
     fn line(&self, index: usize) -> Option<MiniLine<'a>> {
@@ -221,9 +246,15 @@ impl MinimapSource for DiffMinimap<'_> {
             }
             Some(LayoutRow::Hidden { old, new }) => {
                 let text = self.old.and_then(|f| f.line(old)).unwrap_or_default();
+                let open = |c: &TextChanges| c.is_open_line(new as usize - 1);
+                let mark = if self.changes.is_some_and(open) {
+                    Mark::Added
+                } else {
+                    Mark::Context
+                };
                 self.both(
                     MiniLine {
-                        mark: Mark::Context,
+                        mark,
                         text,
                         left_out: false,
                         state: self.states.before(false, Some(old), Some(new)),
@@ -233,7 +264,24 @@ impl MinimapSource for DiffMinimap<'_> {
             }
             Some(LayoutRow::End) => self.both(HEADER, true),
             // A marker row is blank; it does not end a change block.
-            Some(LayoutRow::Marker(_) | LayoutRow::Blank) => MiniRow::default(),
+            Some(LayoutRow::Marker(_) | LayoutRow::Blank | LayoutRow::ChangeBar) => {
+                MiniRow::default()
+            }
+            Some(LayoutRow::OldLine(line)) => {
+                let Some(changes) = self.changes else {
+                    return MiniRow::default();
+                };
+                let old = MiniLine {
+                    mark: Mark::Removed,
+                    text: changes.old_line(line),
+                    left_out: false,
+                    state: changes.old_state(line),
+                };
+                MiniRow {
+                    left: Some(old),
+                    ..MiniRow::default()
+                }
+            }
         }
     }
 
@@ -255,7 +303,29 @@ impl MinimapSource for DiffMinimap<'_> {
                 ]
             }
             Some(LayoutRow::Diff(index)) => [self.word(index), None],
+            Some(LayoutRow::OldLine(line)) => {
+                let words = |c: &TextChanges| c.open_words(line as usize - 1, false);
+                [self.changes.and_then(words), None]
+            }
+            Some(LayoutRow::Hidden { new, .. }) => {
+                let words = |c: &TextChanges| c.open_words(new as usize - 1, true);
+                let words = self.changes.and_then(words);
+                [words, words.filter(|_| self.split)]
+            }
             _ => [None, None],
+        }
+    }
+
+    fn strip_flags(&self, row: usize) -> u8 {
+        if self.changes.is_none() {
+            return rows_flags(self.row(row));
+        }
+        let open = |c: &TextChanges| flag_of(c.open_index().and_then(|at| c.kind(at)));
+        match self.layout.row(self.split, row) {
+            Some(LayoutRow::Hidden { new, .. }) => self.change_flags(new as usize - 1),
+            Some(LayoutRow::Blank) => self.change_flags(0),
+            Some(LayoutRow::ChangeBar | LayoutRow::OldLine(_)) => self.changes.map_or(0, open),
+            _ => 0,
         }
     }
 
@@ -614,6 +684,39 @@ pub const OVERVIEW_LEFT_OUT: u8 = 8;
 pub const OVERVIEW_RESOLVED: u8 = 16;
 pub const OVERVIEW_MOVED: u8 = 32;
 
+/// Lines changed in a file's text, neither only added nor only removed
+/// (the Files view's marks).
+pub const OVERVIEW_CHANGED: u8 = 64;
+
+/// The strip's flag of a file's change.
+fn flag_of(kind: Option<ChangeKind>) -> u8 {
+    match kind {
+        Some(ChangeKind::Added) => OVERVIEW_ADDED,
+        Some(ChangeKind::Changed) => OVERVIEW_CHANGED,
+        Some(ChangeKind::Removed) => OVERVIEW_REMOVED,
+        None => 0,
+    }
+}
+
+/// The strip's flags of a row, from what its lines show.
+fn rows_flags(mini: MiniRow) -> u8 {
+    let mut flags = 0;
+    for line in [mini.left, mini.right].into_iter().flatten() {
+        flags |= match line.mark {
+            Mark::Added => OVERVIEW_ADDED,
+            Mark::Removed => OVERVIEW_REMOVED,
+            Mark::Resolved => OVERVIEW_RESOLVED,
+            Mark::Moved => OVERVIEW_MOVED,
+            mark if mark.is_conflict() => OVERVIEW_CONFLICT,
+            _ => 0,
+        };
+        if line.left_out {
+            flags |= OVERVIEW_LEFT_OUT;
+        }
+    }
+    flags
+}
+
 /// Where rows sit on the strip: in rows shown, or in the whole file, where
 /// the lines a collapsed gap hides take room just above the row that opens
 /// it.
@@ -704,21 +807,7 @@ pub fn overview(source: &dyn MinimapSource, buckets: usize, whole_file: bool) ->
         while let Some(gap) = gaps.next_if(|g| g.row <= row) {
             hidden += gap.hidden as usize;
         }
-        let mini = source.row(row);
-        let mut flags = 0;
-        for line in [mini.left, mini.right].into_iter().flatten() {
-            flags |= match line.mark {
-                Mark::Added => OVERVIEW_ADDED,
-                Mark::Removed => OVERVIEW_REMOVED,
-                Mark::Resolved => OVERVIEW_RESOLVED,
-                Mark::Moved => OVERVIEW_MOVED,
-                mark if mark.is_conflict() => OVERVIEW_CONFLICT,
-                _ => 0,
-            };
-            if line.left_out {
-                flags |= OVERVIEW_LEFT_OUT;
-            }
-        }
+        let flags = source.strip_flags(row);
         if flags == 0 {
             continue;
         }

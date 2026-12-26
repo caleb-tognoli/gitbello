@@ -39,6 +39,8 @@ const CONFLICT: int = 4
 const LEFT_OUT: int = 8
 const RESOLVED: int = 16
 const MOVED: int = 32
+## Lines changed in a whole file's text (the Files view's marks).
+const CHANGED: int = 64
 
 enum Drag { NONE, BOX, STRIP }
 
@@ -411,11 +413,12 @@ static func draw_change_marks(canvas: Control, rect: Rect2, flags: int, alpha: f
 	draw_colors(canvas, rect, change_colors(canvas, flags, alpha))
 
 
-## A strip bucket's change mark colours: removed, moved, then added, as
-## `flags` holds them.
+## A strip bucket's change mark colours: removed, moved, added, then changed,
+## as `flags` holds them.
 static func change_colors(canvas: Control, flags: int, alpha: float) -> Array[Color]:
 	var colors: Array[Color] = []
-	for entry: Array in [[REMOVED, &"removed_mark"], [MOVED, &"moved_mark"], [ADDED, &"added_mark"]]:
+	for entry: Array in [[REMOVED, &"removed_mark"], [MOVED, &"moved_mark"], [ADDED, &"added_mark"],
+			[CHANGED, &"changed_mark"]]:
 		if flags & int(entry[0]):
 			colors.append(Color(canvas.get_theme_color(entry[1], THEME_TYPE), alpha))
 	return colors

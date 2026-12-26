@@ -142,7 +142,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         &["drafts_many", "files_view", "ignore_rules"],
     ),
     ("src/runtime/files_page.rs", &["file_tree"]),
-    ("src/files_view/", &["files_view", "files_editing"]),
+    (
+        "src/files_view/",
+        &["files_view", "files_editing", "files_marks"],
+    ),
     ("src/fuzzy.rs", &[]),
     ("src/line_merge.rs", &["discard_undo"]),
     ("src/message_links.rs", &["commit_details"]),
@@ -185,7 +188,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/repo/worktree.rs", &["worktrees"]),
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
     ("src/runtime/commit_groups.rs", &["commit_groups"]),
-    ("src/runtime/files_view/", &["files_view", "files_editing"]),
+    (
+        "src/runtime/files_view/",
+        &["files_view", "files_editing", "files_marks"],
+    ),
     ("src/runtime/finished.rs", &["siblings", "worktrees"]),
     ("src/runtime/home.rs", &["library", "ssh_hosts"]),
     (

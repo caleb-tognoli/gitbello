@@ -26,6 +26,7 @@ use gitbello_core::diff::{
 use gitbello_core::draft::Draft;
 use gitbello_core::file_history::FileVersion;
 use gitbello_core::file_tree::{FileTree, TreeFolder};
+use gitbello_core::files_view::changes::{ChangeKind, NoMarks, TextChanges};
 use gitbello_core::files_view::open_file::{OpenKind, ReadOnly};
 use gitbello_core::files_view::tabs::TabId;
 use gitbello_core::files_view::version::Version;
@@ -1921,6 +1922,28 @@ pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
     }
 }
 
+/// `{count, current, open, after, old_count, no_marks, reading}` of what the
+/// Files view's text changed since the last commit: how many changes, the
+/// one last gone to or opened and the open one (-1 for none), whose rows
+/// (one more than its `old_count` lines) stand below line `after` of the text.
+/// `no_marks` is why there are none (`new`, `conflicted`, `read_only` or
+/// `incomparable`; "" when they can be found), and `reading` that they are
+/// still to be found, or are those of the commit before.
+pub fn files_changes(files: Option<&FilesView>) -> VarDictionary {
+    let changes = files.and_then(FilesView::changes);
+    let index = |index: Option<usize>| index.map_or(-1, to_i64);
+    let open = changes.and_then(TextChanges::opened);
+    vdict! {
+        "count" => changes.map_or(0, |c| to_i64(c.all().len())),
+        "current" => index(changes.and_then(TextChanges::current)),
+        "open" => index(changes.and_then(TextChanges::open_index)),
+        "after" => open.map_or(0, |c| to_i64(c.new)),
+        "old_count" => open.map_or(0, |c| to_i64(c.old_count)),
+        "no_marks" => files.and_then(FilesView::no_marks).map_or("", NoMarks::id),
+        "reading" => files.is_some_and(FilesView::is_reading_commit),
+    }
+}
+
 /// `{hash, subject, author}`.
 pub fn found_commit(found: &FoundCommit) -> VarDictionary {
     vdict! {
@@ -2528,6 +2551,69 @@ fn empty_line(kind: i64, new: u32) -> VarDictionary {
     plain_line(kind, 0, new, b"", &Syntax::plain(), state, &part)
 }
 
+/// The `kind` of the row above an open change's lines.
+const CHANGE_BAR: i64 = 6;
+
+/// `[start, end)` as `hl` has it, empty for none.
+fn word_range(range: Option<(usize, usize)>) -> PackedInt32Array {
+    let ends = range.into_iter().flat_map(|(start, end)| [start, end]);
+    ends.map(|n| i32::try_from(n).unwrap_or(i32::MAX)).collect()
+}
+
+/// Sets what line `line` (0-based) of the Files view's text changed since
+/// the last commit: `mark` (`added` or `changed`) with its `change`, and the
+/// changes that removed lines `above` it, or `below` the last one. A line of
+/// the open change has `kind` 2 and its changed characters in `hl`.
+fn mark_changes(out: &mut VarDictionary, changes: Option<&TextChanges>, line: usize) {
+    let Some(changes) = changes else {
+        return;
+    };
+    let marks = changes.marks(line);
+    if let Some(index) = marks.within {
+        out.set("mark", changes.kind(index).map_or("", ChangeKind::id));
+        out.set("change", to_i64(index));
+    }
+    for (key, removed) in [("above", marks.above), ("below", marks.below)] {
+        // An open one's rows stand for it.
+        if let Some(index) = removed.filter(|_| removed != changes.open_index()) {
+            out.set(key, to_i64(index));
+        }
+    }
+    if changes.is_open_line(line) {
+        out.set("kind", 2);
+        out.set("hl", &word_range(changes.open_words(line, true)));
+    }
+}
+
+/// Sets the open change's `mark` and `change`.
+fn mark_open(out: &mut VarDictionary, changes: Option<&TextChanges>) {
+    let open = changes.and_then(|c| Some((c.open_index()?, c)));
+    if let Some((index, changes)) = open {
+        out.set("mark", changes.kind(index).map_or("", ChangeKind::id));
+        out.set("change", to_i64(index));
+    }
+}
+
+/// Old line `number` of the open change: a removed line without a number,
+/// `old_line` on.
+fn old_line(
+    changes: Option<&TextChanges>,
+    number: u32,
+    syntax: &Syntax,
+    part: &LinePart,
+) -> VarDictionary {
+    let Some(shown) = changes else {
+        return empty_line(3, 0);
+    };
+    let (text, state) = (shown.old_line(number), shown.old_state(number));
+    let mut out = plain_line(3, 0, 0, text, syntax, state, &part.unmarked());
+    let words = shown.open_words((number as usize).saturating_sub(1), false);
+    out.set("hl", &word_range(words));
+    out.set("old_line", true);
+    mark_open(&mut out, changes);
+    out
+}
+
 /// Rows `start..start + count` of a diff as shown, with its open gaps (see
 /// `DiffLayout`). Unified: a line per row (see [`diff_line`]). Side by side:
 /// `{left, right}` with a line or an empty dictionary on each side; headers
@@ -2535,6 +2621,8 @@ fn empty_line(kind: i64, new: u32) -> VarDictionary {
 /// the hunks have `index` -1. Hunk headers and the end row (a header with
 /// no text) carry `gap`, `expand` (their expanders: `up`, `down`, `both`,
 /// `all` or empty) and `hidden`, the lines the gap hides (-1 when unknown).
+/// The Files view's lines carry their marks ([`mark_changes`]); its open
+/// change has a row of `kind` 6, then its old lines ([`old_line`]).
 pub fn diff_rows(
     state: &DiffState,
     split: bool,
@@ -2586,7 +2674,9 @@ pub fn diff_rows(
                     .and_then(|f| f.line(old))
                     .unwrap_or_default();
                 let before = states.before(false, Some(old), Some(new));
-                plain_line(1, old, new, text, &syntax, before, part)
+                let mut line = plain_line(1, old, new, text, &syntax, before, part);
+                mark_changes(&mut line, state.changes(), new as usize - 1);
+                line
             }
             LayoutRow::End => {
                 with_expanders(empty_line(0, 0), layout.gap_count().saturating_sub(1))
@@ -2609,7 +2699,17 @@ pub fn diff_rows(
                 out.push(&vdict! { "left" => &VarDictionary::new(), "right" => &line });
                 continue;
             }
-            LayoutRow::Blank => empty_line(1, 1),
+            LayoutRow::Blank => {
+                let mut line = empty_line(1, 1);
+                mark_changes(&mut line, state.changes(), 0);
+                line
+            }
+            LayoutRow::ChangeBar => {
+                let mut line = empty_line(CHANGE_BAR, 0);
+                mark_open(&mut line, state.changes());
+                line
+            }
+            LayoutRow::OldLine(number) => old_line(state.changes(), number, &syntax, part),
         };
         if split {
             // The same line on both sides, its matches marked on the right.

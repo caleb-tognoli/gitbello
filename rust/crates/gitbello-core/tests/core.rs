@@ -38,6 +38,7 @@ mod fast_forward;
 mod file_history;
 mod file_tree;
 mod files_editing;
+mod files_marks;
 mod files_view;
 mod find_in_file;
 mod folded;

@@ -16,7 +16,9 @@ use gitbello_core::diff::{FileDiff, LineKind};
 use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::merge::UndoMode;
-use gitbello_core::runtime::{DiffSlot, DraftOp, GroupRun, JobState, Runtime, RuntimeEvent};
+use gitbello_core::runtime::{
+    DiffSlot, DraftOp, GroupRun, JobState, LineView, Runtime, RuntimeEvent,
+};
 use gitbello_core::search::{PreviewLoad, SearchQuery};
 use gitbello_core::ui_state::UiState;
 use gitbello_core::undo_order::UndoKind;
@@ -637,6 +639,17 @@ fn group_views_show_their_lines_and_act_on_them() {
     );
     let groups = state.line_groups(changes);
     assert_eq!((groups[4], groups[5], groups[6]), (Some(2), Some(2), None));
+    // Which view shows a line's change (from group 2's), as Show changes
+    // in Files asks.
+    let f = Path::new("f.txt");
+    let place = |path: &Path, line: u32| state.line_view(changes, path, line);
+    assert_eq!(place(f, 4), LineView::Shown);
+    assert_eq!(place(f, 2), LineView::In(Group(1)));
+    assert_eq!(place(f, 6), LineView::In(Group(3)));
+    assert_eq!(place(f, 15), LineView::In(Ungrouped), "the nearest change");
+    assert_eq!(place(Path::new("n.txt"), 1), LineView::In(Group(3)));
+    assert_eq!(place(Path::new("g.txt"), 1), LineView::In(Ungrouped));
+    assert_eq!(place(Path::new("w.txt"), 1), LineView::Wait, "not read");
     view(&mut rt, &key, Group(3));
     assert_eq!(listed(&rt, &key), ["f.txt", "n.txt"]);
     let diff = view(&mut rt, &key, Ungrouped);

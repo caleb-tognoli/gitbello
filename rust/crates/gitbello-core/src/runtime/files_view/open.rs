@@ -4,8 +4,9 @@
 //! shows it at once. One of the working copy is checked for changes then,
 //! and after every status refresh while it shows. One being typed in shows
 //! its draft's text instead ([`OpenFiles::show_draft`]) and is not read here
-//! meanwhile.
+//! meanwhile. [`super::marks`] compares its text with the last commit's.
 
+use super::marks::{read_changes, sync_changes, Comparing};
 use super::*;
 use crate::draft::Draft;
 use crate::files_view::open_file::{
@@ -19,19 +20,19 @@ const KEPT_BYTES: usize = 64 * 1024 * 1024;
 
 /// A file of a version (`None`: the working copy).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileKey {
+pub(super) struct FileKey {
     oid: Option<String>,
-    path: String,
+    pub(super) path: String,
 }
 
 /// What is known of a loaded file beside its [`DiffState`].
 #[derive(Debug)]
-struct Shown {
-    key: FileKey,
+pub(super) struct Shown {
+    pub(super) key: FileKey,
     /// `None` until it was read.
-    kind: Option<OpenKind>,
-    link: bool,
-    read_only: Option<ReadOnly>,
+    pub(super) kind: Option<OpenKind>,
+    pub(super) link: bool,
+    pub(super) read_only: Option<ReadOnly>,
     stamp: Option<Stamp>,
     id: Option<String>,
     /// Read whatever its size (Load anyway).
@@ -40,12 +41,13 @@ struct Shown {
     stale: bool,
     read: Option<Read<Result<Opened, GitError>>>,
     /// It shows its draft's text; `id` is not of what it shows then.
-    draft: Option<ShownDraft>,
+    pub(super) draft: Option<ShownDraft>,
+    pub(super) comparing: Comparing,
 }
 
 /// What is known of the draft's text a file shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ShownDraft {
+pub(super) struct ShownDraft {
     /// The text is not the file's.
     unsaved: bool,
     /// The draft changed since, while the view was hidden.
@@ -63,7 +65,7 @@ struct Kept {
 #[derive(Debug, Default)]
 pub(super) struct OpenFiles {
     pub(super) tabs: Tabs,
-    shown: Option<Shown>,
+    pub(super) shown: Option<Shown>,
     /// The current tab's file, for the diff viewers.
     pub(super) diff: Option<DiffState>,
     /// Those shown before, the last one last.
@@ -94,6 +96,8 @@ impl OpenFiles {
                 // A read under way ends here: it is due when shown again.
                 shown.stale |= shown.read.take().is_some();
                 diff.images_job = None;
+                shown.comparing = Comparing::default();
+                diff.open_change(None);
                 let bytes = diff.approx_bytes();
                 self.kept.push(Kept { shown, diff, bytes });
             }
@@ -108,6 +112,7 @@ impl OpenFiles {
             self.pictures = !diff.markdown_images_ready();
             self.shown = Some(Shown {
                 stale: kept.shown.stale || key.oid.is_none() || diff.error.is_some(),
+                comparing: Comparing::default(),
                 ..kept.shown
             });
             self.diff = Some(kept.diff);
@@ -127,6 +132,7 @@ impl OpenFiles {
             stale: true,
             read: None,
             draft: None,
+            comparing: Comparing::default(),
         });
         true
     }
@@ -238,6 +244,7 @@ impl OpenFiles {
             // A draft follows its file by itself.
             let watched = shown.key.oid.is_none() && shown.draft.is_none();
             shown.stale |= watched || diff.error.is_some();
+            shown.comparing.refreshed();
         }
     }
 
@@ -271,7 +278,8 @@ pub(super) fn advance_open(
         return;
     };
     let landed = land_shown(&mut files.open, generation);
-    if sync_files_draft(scheduler, generation, state) || landed {
+    let drawn = sync_files_draft(scheduler, generation, state);
+    if sync_changes(state, None) || drawn || landed {
         out.push(RuntimeEvent::DiffChanged {
             repo: state.key.clone(),
             slot: DiffSlot::Files,
@@ -284,6 +292,7 @@ pub(super) fn advance_open(
         return;
     }
     read_shown(scheduler, &state.key, &toplevel, files);
+    read_changes(scheduler, &state.key, &toplevel, &mut files.open);
     let loading = files.open.diff.as_ref().is_none_or(DiffState::is_loading);
     if !loading && std::mem::take(&mut files.open.pictures) {
         submit_markdown_images(scheduler, state, DiffSlot::Files);

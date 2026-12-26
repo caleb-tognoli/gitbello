@@ -1605,6 +1605,27 @@ func reveal_path(path: String) -> bool:
 	return true
 
 
+## Picks the commit group view that shows the change on line `line` (from 1)
+## of `path`. Whether its diff shows that view now.
+func show_line_view(path: String, line: int) -> bool:
+	if session == null:
+		return false
+	var slot: String = "changes"
+	var stream: DiffStream = shown_stream()
+	if stream != null:
+		var file: int = stream.file_of_path(path)
+		slot = stream.slot_of_file(file) if file >= 0 else ""
+		if slot.is_empty():
+			# Not a card yet: its diff is still to come.
+			slot = "changes#"
+	var place: Dictionary = session.changes_line_view(slot, path, line)
+	if place.has("id"):
+		_group_chips.pick(int(place["id"]))
+		reveal_path(path)
+		return false
+	return bool(place["ready"])
+
+
 func show_file() -> void:
 	var path: String = current_path()
 	if not path.is_empty():

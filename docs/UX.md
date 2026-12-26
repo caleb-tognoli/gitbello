@@ -488,7 +488,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+Shift+D | next diff mode |
 | Ctrl+Shift+E | open the file in focus in Files, at the caret's line; without a file, show Files |
 | Ctrl+Shift+H | File history of the file in focus, its blame at the caret's line |
-| F7 / Shift+F7 | next / previous change in the diff |
+| F7 / Shift+F7 | next / previous change in the diff, or in Files' text |
+| Alt+Enter | in Files, open or close the change at the caret |
 | Ctrl+F7 | the other end of the moved lines under the caret |
 | F8 / Shift+F8 | resolver: next / previous conflict |
 | Alt+O / Alt+T / Alt+B | resolver: ours / theirs / both |

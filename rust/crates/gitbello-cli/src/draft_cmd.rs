@@ -252,6 +252,13 @@ pub fn run(args: &[String]) -> Result<()> {
         rt.repo(&key)
             .is_some_and(|s| s.draft_status_in(DiffSlot::Files).ready)
     })?;
+    // Its change marks are compared again on every key.
+    let marks = |rt: &Runtime| {
+        let files = rt.repo(&key).and_then(|s| s.files_view());
+        files.and_then(|f| f.changes()).map_or(0, |c| c.all().len())
+    };
+    until(&mut rt, "Files' change marks", |rt| marks(rt) > 0)?;
+    println!("{} change marks in Files", marks(&rt));
     report("Files alone", keystrokes(&mut rt, &key, DiffSlot::Files)?);
     show(&mut rt, &key, BIG)?;
     for (what, slot) in [

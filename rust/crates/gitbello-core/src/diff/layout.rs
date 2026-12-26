@@ -108,6 +108,17 @@ impl OldFile {
         u32::try_from(self.starts.len()).unwrap_or(u32::MAX)
     }
 
+    /// The line (0-based) that byte `offset` is in.
+    pub(crate) fn line_at(&self, offset: usize) -> usize {
+        let started = self.starts.partition_point(|&start| start <= offset);
+        started.saturating_sub(1)
+    }
+
+    /// How many lines start at byte `offset` or after it.
+    pub(crate) fn lines_from(&self, offset: usize) -> usize {
+        self.starts.len() - self.starts.partition_point(|&start| start < offset)
+    }
+
     /// Line `number` (1-based) without its `\n`.
     pub fn line(&self, number: u32) -> Option<&[u8]> {
         let index = usize::try_from(number).ok()?.checked_sub(1)?;
@@ -241,6 +252,12 @@ pub enum LayoutRow {
     /// Line 1 of a file without text that is typed in: neither git nor the
     /// file has it (see [`DiffLayout::add_blank_line`]).
     Blank,
+    /// The row above an open change's lines, with what can be done with it
+    /// (see [`DiffLayout::open_change`]).
+    ChangeBar,
+    /// An open change's old line, by its number in the file it was compared
+    /// with.
+    OldLine(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,14 +268,16 @@ enum Run {
     End,
     Marker(Marker),
     Blank,
+    ChangeBar,
+    OldLines { first: u32, count: u32 },
 }
 
 impl Run {
     fn len(&self) -> usize {
         match *self {
             Run::Diff { count, .. } => count,
-            Run::Hidden { count, .. } => count as usize,
-            Run::Header(_) | Run::End | Run::Marker(_) | Run::Blank => 1,
+            Run::Hidden { count, .. } | Run::OldLines { count, .. } => count as usize,
+            Run::Header(_) | Run::End | Run::Marker(_) | Run::Blank | Run::ChangeBar => 1,
         }
     }
 }
@@ -322,6 +341,8 @@ impl Runs {
             Run::End => LayoutRow::End,
             Run::Marker(marker) => LayoutRow::Marker(marker),
             Run::Blank => LayoutRow::Blank,
+            Run::ChangeBar => LayoutRow::ChangeBar,
+            Run::OldLines { first, .. } => LayoutRow::OldLine(first + u32::try_from(offset).ok()?),
         })
     }
 }
@@ -545,6 +566,47 @@ impl DiffLayout {
         self.unified.push(Run::Blank);
         self.split.push(Run::Blank);
         self.max_line = self.max_line.max(1);
+    }
+
+    /// Opens a change of a whole file without hunks: below its line `after`
+    /// a row for the change itself, then old lines `first..first + count`
+    /// of the file it was compared with.
+    pub fn open_change(&mut self, after: u32, first: u32, count: u32) {
+        for runs in [&mut self.unified, &mut self.split] {
+            let mut opened = Runs::default();
+            let mut placed = false;
+            let open = |runs: &mut Runs, placed: &mut bool| {
+                if !std::mem::replace(placed, true) {
+                    runs.push(Run::ChangeBar);
+                    runs.push(Run::OldLines { first, count });
+                }
+            };
+            for &(_, run) in &runs.runs {
+                match run {
+                    Run::Hidden { old, new, count } if !placed && new + count > after + 1 => {
+                        let head = (after + 1).saturating_sub(new);
+                        opened.push(Run::Hidden {
+                            old,
+                            new,
+                            count: head,
+                        });
+                        open(&mut opened, &mut placed);
+                        opened.push(Run::Hidden {
+                            old: old + head,
+                            new: new + head,
+                            count: count - head,
+                        });
+                    }
+                    Run::Blank => {
+                        open(&mut opened, &mut placed);
+                        opened.push(run);
+                    }
+                    _ => opened.push(run),
+                }
+            }
+            open(&mut opened, &mut placed);
+            *runs = opened;
+        }
     }
 
     /// Adds `count` unchanged lines from old line `old` (new line `old +
@@ -774,8 +836,51 @@ index 1111111..2222222 100644
                 LayoutRow::End => "end".to_owned(),
                 LayoutRow::Marker(m) => format!("{m:?}"),
                 LayoutRow::Blank => "blank".to_owned(),
+                LayoutRow::ChangeBar => "bar".to_owned(),
+                LayoutRow::OldLine(n) => format!("old {n}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn an_open_change_shows_above_its_lines() {
+        let text = OldFile::new("t", b"a\nb\nc\n".to_vec());
+        let whole = FileDiff::whole_file("t");
+        let mut expansion = Expansion::default();
+        expansion.set_whole(true);
+        let open = |after, count| {
+            let mut layout = DiffLayout::build(&whole, &expansion, Some(&text));
+            layout.open_change(after, 7, count);
+            let rows = layout.rows(false, 0, 99);
+            let rows = rows.map(|row| match row {
+                LayoutRow::ChangeBar => "bar".to_owned(),
+                LayoutRow::OldLine(n) => format!("old {n}"),
+                LayoutRow::Hidden { new, .. } => new.to_string(),
+                row => format!("{row:?}"),
+            });
+            let rows: Vec<String> = rows.collect();
+            (rows.join(" "), layout.locate_old(false, 3))
+        };
+        assert_eq!(open(0, 1), ("bar old 7 1 2 3".into(), Located::Row(4)));
+        assert_eq!(
+            open(1, 2),
+            ("1 bar old 7 old 8 2 3".into(), Located::Row(5))
+        );
+        assert_eq!(open(3, 1), ("1 2 3 bar old 7".into(), Located::Row(2)));
+        assert_eq!(open(2, 0), ("1 2 bar 3".into(), Located::Row(3)));
+        // A text without lines.
+        let mut layout = DiffLayout::build(&whole, &expansion, Some(&OldFile::new("t", vec![])));
+        layout.add_blank_line();
+        layout.open_change(0, 1, 1);
+        let rows: Vec<LayoutRow> = layout.rows(false, 0, 9).collect();
+        assert_eq!(
+            rows,
+            [
+                LayoutRow::ChangeBar,
+                LayoutRow::OldLine(1),
+                LayoutRow::Blank
+            ]
+        );
     }
 
     #[test]

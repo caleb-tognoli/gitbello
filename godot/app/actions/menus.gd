@@ -270,10 +270,16 @@ static func files_tab() -> Array:
 		&"files.close_tab", &"files.close_others", &"files.close_right", &"files.close_all"]
 
 
-## The menu of its file's text.
+## The menu of its file's text; the change's items only show on one.
 static func files_text() -> Array:
-	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses", &"", &"file_history.open",
+	return [&"diff.copy", &"diff.select_all", &"", &"files.toggle_change", &"files.discard_change",
+		&"files.show_change", &"", &"definition.open", &"definition.uses", &"", &"file_history.open",
 		&"line_history.open", FolderHistory.submenu(), &"", open_file(), &"diff.show_file"]
+
+
+## The menu of an open change's old lines there.
+static func files_old_lines() -> Array:
+	return [&"diff.copy", &"", &"files.discard_change", &"files.toggle_change"]
 
 
 ## Open in ▸ for a file (`OpenWith`): the default app (`open`, named after

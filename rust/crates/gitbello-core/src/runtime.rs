@@ -30,6 +30,7 @@ use crate::diff::{
     build_patch, display_text, CommitSide, DiffContent, DiffKind, DiffLayout, DiffTarget, Expand,
     Expansion, FileDiff, LineKind, OldFile, PatchMode, LARGE_DIFF_BYTES,
 };
+use crate::files_view::changes::TextChanges;
 use crate::git::{
     CancelToken, CommandLog, GitError, GitErrorKind, GitRunner, GitVersion, Progress,
 };
@@ -160,7 +161,7 @@ pub use cleanup::{
     CleanupUndo, CleanupWhy, CLEANUP_JOB_LABEL, CLEANUP_SCAN_JOB_LABEL, CLEANUP_SIZE_JOB_LABEL,
     IDLE_SECONDS, MAX_CLEANUP_UNDO, UNDO_CLEANUP_JOB_LABEL,
 };
-pub use commit_groups::{GroupRun, LandedGroup, UNDO_COMMIT_GROUPS_JOB_LABEL};
+pub use commit_groups::{GroupRun, LandedGroup, LineView, UNDO_COMMIT_GROUPS_JOB_LABEL};
 use compare::{apply_compare, compare_after_refs, compare_after_status};
 pub use compare::{
     CompareState, COMPARE_COMMIT_JOB_LABEL, COMPARE_DIFF_JOB_LABEL, COMPARE_JOB_LABEL,
@@ -2987,6 +2988,8 @@ pub struct DiffState {
     /// The view and picks the last load or rebuild was for (`None` without
     /// commit groups).
     view_spec: Option<crate::commit_groups::ViewSpec>,
+    /// What the Files view's text changed since the last commit.
+    changes: Option<TextChanges>,
 }
 
 impl DiffState {
@@ -3048,6 +3051,7 @@ impl DiffState {
             view: None,
             view_live: false,
             view_spec: None,
+            changes: None,
         }
     }
 
@@ -3198,6 +3202,11 @@ impl DiffState {
         if self.blank {
             self.layout.add_blank_line();
         }
+        if let Some(change) = self.changes.as_ref().and_then(TextChanges::opened) {
+            let row = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            let (after, first) = (row(change.new), row(change.old + 1));
+            self.layout.open_change(after, first, row(change.old_count));
+        }
         self.relayout_preview();
     }
 
@@ -3251,6 +3260,7 @@ impl DiffState {
         let preview = self.markdown.as_ref().map_or(0, |m| m.blocks.len() * 256);
         self.diff.as_ref().map_or(0, FileDiff::heap_bytes)
             + self.old.as_ref().map_or(0, |o| o.heap_bytes())
+            + self.changes.as_ref().map_or(0, TextChanges::heap_bytes)
             + images
             + pictures
             + preview

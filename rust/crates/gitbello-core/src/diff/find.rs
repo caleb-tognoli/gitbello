@@ -571,8 +571,13 @@ impl FindResults {
                         out.push(FindAnchor::Old(number), side, query.line_ranges(text));
                     }
                 }
-                LayoutRow::Header(_) | LayoutRow::End | LayoutRow::Marker(_) | LayoutRow::Blank => {
-                }
+                // An open change's rows are not in the file's own layout.
+                LayoutRow::Header(_)
+                | LayoutRow::End
+                | LayoutRow::Marker(_)
+                | LayoutRow::Blank
+                | LayoutRow::ChangeBar
+                | LayoutRow::OldLine(_) => {}
             }
         }
         out
