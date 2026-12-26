@@ -88,7 +88,9 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	for pair: Array in [[marks, &"replace_old_bg"], [inserted, &"replace_new_bg"]]:
 		var ranges: PackedInt32Array = pair[0]
 		var color: Color = get_theme_color(pair[1], SearchResultsList.RESULTS_THEME_TYPE)
-		for i: int in range(0, ranges.size() - 1, 2):
+		for i: int in range(_first_range(ranges, skip), ranges.size() - 1, 2):
+			if column_x.call(ranges[i]) >= rect.end.x:
+				break
 			var from: float = maxf(column_x.call(ranges[i]), left)
 			var to: float = minf(column_x.call(ranges[i + 1]), rect.end.x)
 			if to > from:
@@ -97,7 +99,9 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	shown["marks"] = PackedInt32Array()
 	super(shown, kind, row, side, left, rect, baseline, bg)
 	var strike: Color = get_theme_color(&"strike_color", SearchResultsList.RESULTS_THEME_TYPE)
-	for i: int in range(0, marks.size() - 1, 2):
+	for i: int in range(_first_range(marks, skip), marks.size() - 1, 2):
+		if column_x.call(marks[i]) >= rect.end.x:
+			break
 		var from: float = maxf(column_x.call(marks[i]), left)
 		var to: float = minf(column_x.call(marks[i + 1]), rect.end.x)
 		if to > from:

@@ -28,6 +28,8 @@ extends PanelContainer
 ## left, and the toast counts them.
 
 const THEME_TYPE: StringName = &"DiffFindBar"
+## A longer selection is not what to find: the bar opens with the last text.
+const LONGEST_TEXT: int = 1000
 const GROUP: StringName = &"diff_finds"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
 const OPTION_CHIPS: Array[Dictionary] = [
@@ -321,13 +323,22 @@ func can_open() -> bool:
 			and (not available.is_valid() or bool(available.call()))
 
 
+## The text selected in `view` when it is one to find: on one line, and not
+## too long; else "".
+static func selection_to_find(view: DiffView) -> String:
+	var from: Vector2i = view.selection_anchor()
+	var to: Vector2i = view.selection_caret()
+	return view.selected_text() if from.x == to.x and absi(from.y - to.y) <= LONGEST_TEXT else ""
+
+
 ## Opens the bar (or focuses it again) with the one-line selection, else
 ## the last text, selected; finds it from the caret (else the top row).
 func open() -> void:
 	if not can_open():
 		return
-	var selected: String = _view.selected_text()
-	var text: String = selected if not selected.is_empty() and not selected.contains("\n") else last_text
+	var text: String = selection_to_find(_view)
+	if text.is_empty():
+		text = last_text
 	var caret: Vector2i = _view.selection_anchor() if _view.has_selection() else _view.selection_caret()
 	if _view.has_selection():
 		var ends: Array[Vector2i] = [_view.selection_anchor(), _view.selection_caret()]

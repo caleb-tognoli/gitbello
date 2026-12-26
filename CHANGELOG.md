@@ -97,6 +97,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Where both changed the same lines the file is left alone and a toast names it, with
   **Restore anyway**, which you can undo too.
 
+### Long lines, whole
+- **A line of any length shows to its end.** Lines used to stop after 2,000 characters with
+  "…"; now you scroll sideways to the rest, also in a minified file with one huge line. You
+  can type, select, copy and find there, in every view that shows a file.
+- **Typing in a very long line is much faster.**
+
 ### Open from the terminal
 - The **`gitbello`** command opens things in the window already open, or starts gitbello:
   `gitbello` in a repository's folder opens that repository, `gitbello src/main.rs:42` opens

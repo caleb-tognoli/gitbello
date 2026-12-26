@@ -16,6 +16,7 @@ pub mod markdown;
 pub mod minimap;
 pub mod moved;
 mod patch;
+mod shown;
 pub mod version;
 pub mod viewer;
 
@@ -25,13 +26,12 @@ pub use layout::{
 };
 pub(crate) use patch::quote_path as quote_patch_path;
 pub use patch::{build_patch, PatchMode};
+pub(crate) use shown::chars_in;
+pub use shown::{cut_text, display_text, part_of, shown, ShownPart, CUT_CHARS, WHOLE_COLUMNS};
 
 /// Diffs whose git output exceeds this many bytes are not loaded until the
 /// user asks for them ("load anyway").
 pub const LARGE_DIFF_BYTES: usize = 2 * 1024 * 1024;
-
-/// Characters of a line the UI gets; longer lines end in `…`.
-pub const MAX_DISPLAY_CHARS: usize = 2000;
 
 /// Columns between tab stops when lines are prepared for display.
 pub const TAB_WIDTH: usize = 4;
@@ -900,39 +900,55 @@ fn untracked_lines(content: &[u8]) -> FileDiff {
 /// prefix and suffix, widened to whole words. `None` when the lines share
 /// too little for a highlight to help.
 pub fn changed_ranges(old: &str, new: &str) -> Option<((usize, usize), (usize, usize))> {
-    let a: Vec<char> = old.chars().collect();
-    let b: Vec<char> = new.chars().collect();
-    let max_common = a.len().min(b.len());
-    let mut prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut suffix = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take(max_common - prefix)
-        .take_while(|(x, y)| x == y)
-        .count();
-    if prefix + suffix == a.len() && prefix + suffix == b.len() {
-        return None; // identical
+    if old == new {
+        return None;
     }
-    let word = |s: &[char], i: usize| s.get(i).is_some_and(|&c| c.is_alphanumeric() || c == '_');
+    // Byte offsets, on character boundaries of both: long lines are compared
+    // without a list of their characters.
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let max_common = a.len().min(b.len());
+    let mut prefix = common(a.iter(), b.iter(), max_common);
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let mut suffix = common(a.iter().rev(), b.iter().rev(), max_common - prefix);
+    while !old.is_char_boundary(a.len() - suffix) || !new.is_char_boundary(b.len() - suffix) {
+        suffix -= 1;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let starts = |s: &str, at: usize| s[at..].chars().next().is_some_and(is_word);
+    let ends = |s: &str, at: usize| s[..at].chars().next_back().is_some_and(is_word);
     // Do not split a word: move the cut to the word's start (prefix) and
     // end (suffix) when the change starts or ends inside it.
-    while prefix > 0 && word(&a, prefix - 1) && (word(&a, prefix) || word(&b, prefix)) {
-        prefix -= 1;
+    while ends(old, prefix) && (starts(old, prefix) || starts(new, prefix)) {
+        prefix -= old[..prefix].chars().next_back().map_or(0, char::len_utf8);
     }
     while suffix > 0 && {
         let (ia, ib) = (a.len() - suffix, b.len() - suffix);
-        word(&a, ia) && ((ia > 0 && word(&a, ia - 1)) || (ib > 0 && word(&b, ib - 1)))
+        starts(old, ia) && (ends(old, ia) || ends(new, ib))
     } {
-        suffix -= 1;
+        let at = a.len() - suffix;
+        suffix -= old[at..].chars().next().map_or(0, char::len_utf8);
     }
-    let common = prefix + suffix;
-    let longest = a.len().max(b.len());
+    let first = chars_in(&old[..prefix]);
+    let last = chars_in(&old[a.len() - suffix..]);
+    let old_end = first + chars_in(&old[prefix..a.len() - suffix]);
+    let new_end = first + chars_in(&new[prefix..b.len() - suffix]);
+    let longest = old_end.max(new_end) + last;
     // Mostly rewritten lines read better without a highlight.
-    if common * 10 < longest * 3 {
+    if (first + last) * 10 < longest * 3 {
         return None;
     }
-    Some(((prefix, a.len() - suffix), (prefix, b.len() - suffix)))
+    Some(((first, old_end), (first, new_end)))
+}
+
+/// How many items `a` and `b` start with in common, up to `most`.
+fn common<'a>(
+    a: impl Iterator<Item = &'a u8>,
+    b: impl Iterator<Item = &'a u8>,
+    most: usize,
+) -> usize {
+    a.zip(b).take(most).take_while(|(x, y)| x == y).count()
 }
 
 /// `bytes` without a leading UTF-8 byte order mark. Godot drops it when a
@@ -940,31 +956,6 @@ pub fn changed_ranges(old: &str, new: &str) -> Option<((usize, usize), (usize, u
 /// from the character after it.
 pub fn strip_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
-}
-
-/// Line text prepared for display: lossy UTF-8, one trailing `\r` and a
-/// leading byte order mark ([`strip_bom`]) dropped, tabs expanded to
-/// [`TAB_WIDTH`] stops, at most [`MAX_DISPLAY_CHARS`].
-pub fn display_text(bytes: &[u8]) -> String {
-    let bytes = strip_bom(bytes.strip_suffix(b"\r").unwrap_or(bytes));
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut column = 0;
-    for ch in text.chars() {
-        if column >= MAX_DISPLAY_CHARS {
-            out.push('…');
-            break;
-        }
-        if ch == '\t' {
-            let spaces = TAB_WIDTH - column % TAB_WIDTH;
-            out.extend(std::iter::repeat_n(' ', spaces));
-            column += spaces;
-        } else {
-            out.push(ch);
-            column += 1;
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1212,16 +1203,5 @@ b
         // A short word that changed is the whole line: no highlight.
         assert_eq!(changed_ranges("a", "ab"), None);
         assert_eq!(changed_ranges("x = 1", "x = 1;"), Some(((5, 5), (5, 6))));
-    }
-
-    #[test]
-    fn display_text_expands_tabs_and_truncates() {
-        assert_eq!(display_text(b"a\tb\t\tc"), "a   b       c");
-        assert_eq!(display_text(&[0xff, b'x']), "\u{fffd}x");
-        assert_eq!(display_text(b"\xEF\xBB\xBFa\tb\r"), "a   b");
-        let long = vec![b'x'; MAX_DISPLAY_CHARS + 10];
-        let shown = display_text(&long);
-        assert_eq!(shown.chars().count(), MAX_DISPLAY_CHARS + 1);
-        assert!(shown.ends_with('…'));
     }
 }

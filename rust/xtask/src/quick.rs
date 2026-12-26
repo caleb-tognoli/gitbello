@@ -112,6 +112,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/diff/eol.rs", &["line_endings", "encoding"]),
     ("src/diff/markdown/", &["markdown_diffs", "change_counts"]),
     ("src/diff/moved.rs", &["moved_code", "minimap"]),
+    (
+        "src/diff/shown.rs",
+        &["find_in_file", "highlight", "search"],
+    ),
     ("src/folded/attributes.rs", &["folded"]),
     (
         "src/diff/viewer.rs",

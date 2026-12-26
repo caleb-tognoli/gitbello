@@ -323,7 +323,7 @@ func _test_prefetch() -> void:
 	add_child(diff)
 	diff.position = Vector2.ZERO
 	diff.size = Vector2(1200, 600)
-	diff.source = func(start: int, count: int) -> Array:
+	diff.source = func(start: int, count: int, _columns: Vector2i) -> Array:
 		var rows: Array = []
 		for n: int in range(start, mini(start + count, 2000)):
 			rows.append({"index": n, "kind": DiffView.KIND_CONTEXT, "old": n + 1, "new": n + 1, "text": "line"})

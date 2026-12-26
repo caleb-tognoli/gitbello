@@ -1,5 +1,6 @@
 //! Core models to Godot dictionaries and arrays. Conversion only.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::action_log::clean_output;
@@ -12,15 +13,15 @@ use gitbello_core::compare::{
 };
 use gitbello_core::diff::encoding::{BomChange, Encoding};
 use gitbello_core::diff::eol::{FinalNewline, Marker};
-use gitbello_core::diff::find::{tab_columns, FindQuery};
+use gitbello_core::diff::find::FindQuery;
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::markdown::{
     self, BlockKind, Content, LinkTarget, ListMarker, MarkdownDiff, PreviewLayout, PreviewRow,
 };
 use gitbello_core::diff::{
-    changed_ranges, display_text,
+    changed_ranges, cut_text, display_text, part_of, shown,
     viewer::{self, Offered},
-    DiffContent, DiffKind, FileDiff, LayoutRow, LineKind,
+    DiffContent, DiffKind, FileDiff, LayoutRow, LineKind, CUT_CHARS, TAB_WIDTH, WHOLE_COLUMNS,
 };
 use gitbello_core::draft::Draft;
 use gitbello_core::file_history::FileVersion;
@@ -30,7 +31,7 @@ use gitbello_core::files_view::tabs::TabId;
 use gitbello_core::files_view::version::Version;
 use gitbello_core::folded::{FoldGroup, FoldedGroup};
 use gitbello_core::git::{GitError, GitErrorKind};
-use gitbello_core::highlight::{DiffStates, LineState, Syntax, TokenKind};
+use gitbello_core::highlight::{DiffStates, LineState, Syntax, TokenKind, MAX_LEXED_CHARS};
 use gitbello_core::ignore::{
     IgnoreLine, IgnorePreview, IgnoreRule, IgnoreRules, IgnoreTarget, Suggestion,
 };
@@ -1283,10 +1284,9 @@ fn conflict_line(
     row: &ConflictRow,
     syntax: &Syntax,
     state: LineState,
+    part: &LinePart,
 ) -> VarDictionary {
     let number = row.line.map_or(0, |l| to_i64(l + 1));
-    let raw: &[u8] = row.line.and_then(|l| file.line(l)).unwrap_or_default();
-    let text = display_text(raw);
     let (kind, old, new): (i64, i64, i64) = match row.kind {
         ConflictRowKind::Context => (1, number, number),
         ConflictRowKind::Header => (0, 0, 0),
@@ -1295,28 +1295,25 @@ fn conflict_line(
         ConflictRowKind::Theirs => (2, 0, number),
     };
     let block = row.block.map_or(-1, to_i64);
-    let text = if row.kind == ConflictRowKind::Header {
-        format!("Conflict {} of {}", block + 1, file.blocks.len())
-    } else {
-        text
-    };
-    let syntax = if row.kind == ConflictRowKind::Header {
-        PackedInt32Array::new()
-    } else {
-        syntax_of(syntax, raw, state)
-    };
-    vdict! {
+    let mut out = vdict! {
         "index" => -1,
         "kind" => kind,
         "old" => old,
         "new" => new,
-        "text" => &gstr(&text),
         "no_newline" => false,
         "hl" => &PackedInt32Array::new(),
-        "syntax" => &syntax,
         "block" => block,
         "side" => row.kind.id(),
+    };
+    if row.kind == ConflictRowKind::Header {
+        let text = format!("Conflict {} of {}", block + 1, file.blocks.len());
+        out.set("text", &gstr(&text));
+        out.set("syntax", &PackedInt32Array::new());
+    } else {
+        let raw: &[u8] = row.line.and_then(|l| file.line(l)).unwrap_or_default();
+        set_text(&mut out, raw, syntax, state, part);
     }
+    out
 }
 
 /// Rows `start..start + count` of the resolver, unified (a line per row) or
@@ -1327,6 +1324,7 @@ pub fn conflict_rows(
     split: bool,
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
     let Some(file) = state.file() else {
@@ -1334,20 +1332,31 @@ pub fn conflict_rows(
     };
     let syntax = state.syntax();
     let layout = state.layout();
-    let line = |row: &ConflictRow| {
+    let line = |row: &ConflictRow, part: &LinePart| {
         let before = row
             .line
             .map_or_else(LineState::default, |l| state.state_before(l));
-        conflict_line(file, row, &syntax, before)
+        conflict_line(file, row, &syntax, before, part)
     };
     if split {
+        let unmarked = part.unmarked();
         for (left, right) in layout.split.iter().skip(start).take(count) {
-            let side = |row: &Option<ConflictRow>| row.as_ref().map(line).unwrap_or_default();
-            out.push(&vdict! { "left" => &side(left), "right" => &side(right) });
+            // A row on both sides is found on the right (`FindResults`).
+            let on_left = match left {
+                Some(row)
+                    if matches!(row.kind, ConflictRowKind::Context | ConflictRowKind::Base) =>
+                {
+                    line(row, &unmarked)
+                }
+                Some(row) => line(row, part),
+                None => VarDictionary::new(),
+            };
+            let on_right = right.as_ref().map(|r| line(r, part)).unwrap_or_default();
+            out.push(&vdict! { "left" => &on_left, "right" => &on_right });
         }
     } else {
         for row in layout.unified.iter().skip(start).take(count) {
-            out.push(&line(row));
+            out.push(&line(row, part));
         }
     }
     out
@@ -1660,7 +1669,7 @@ fn absorb_card(
     let texts: Vec<String> = lines
         .iter()
         .filter_map(|l| match l {
-            CardLine::Added(t) | CardLine::Removed(t) => Some(display_text(t)),
+            CardLine::Added(t) | CardLine::Removed(t) => Some(cut_text(t)),
             CardLine::Hunk(_) => None,
         })
         .collect();
@@ -1672,13 +1681,13 @@ fn absorb_card(
             CardLine::Hunk(header) => ("hunk", header.clone(), PackedInt32Array::new()),
             CardLine::Added(raw) => (
                 "added",
-                display_text(raw),
-                syntax_of(&syntax, raw, LineState::default()),
+                cut_text(raw),
+                syntax_of(&syntax, raw, LineState::default(), &(0..CUT_CHARS)),
             ),
             CardLine::Removed(raw) => (
                 "removed",
-                display_text(raw),
-                syntax_of(&syntax, raw, LineState::default()),
+                cut_text(raw),
+                syntax_of(&syntax, raw, LineState::default(), &(0..CUT_CHARS)),
             ),
         };
         out.push(&vdict! {
@@ -2262,7 +2271,7 @@ fn set_endings(info: &mut VarDictionary, diff: &FileDiff) {
 /// `line_endings` (with `from`, `to` and `lines`), `bom` (with `change`,
 /// `added` or `removed`) or `encoding` (with `from` and `to`).
 fn marker_line(marker: &Marker) -> VarDictionary {
-    let mut line = plain_line(5, 0, 0, b"", &Syntax::plain(), LineState::default());
+    let mut line = empty_line(5, 0);
     match marker {
         Marker::NoNewline { .. } => line.set("marker", "no_newline"),
         Marker::LineEndings { from, to, lines } => {
@@ -2291,7 +2300,75 @@ fn set_offered(info: &mut VarDictionary, offered: &Offered) {
     info.set("modes", &modes);
 }
 
-/// One diff line: `{index, kind, old, new, text, no_newline, hl, syntax}`.
+/// What a view shows of its lines.
+pub struct LinePart<'a> {
+    /// The columns of a line too long to go whole ([`part_of`]).
+    pub columns: Range<usize>,
+    /// The open find bar's query: its matches are marked.
+    pub find: Option<&'a FindQuery>,
+}
+
+impl<'a> LinePart<'a> {
+    /// Columns `x` to `y`, or without any the first ones.
+    pub fn new(columns: Vector2i, find: Option<&'a FindQuery>) -> Self {
+        let from = usize::try_from(columns.x).unwrap_or(0);
+        let to = usize::try_from(columns.y).unwrap_or(0);
+        let columns = if to > from {
+            from..to
+        } else {
+            0..WHOLE_COLUMNS
+        };
+        Self { columns, find }
+    }
+
+    /// The same columns, without the matches.
+    fn unmarked(&self) -> Self {
+        Self {
+            columns: self.columns.clone(),
+            find: None,
+        }
+    }
+}
+
+/// Gives row `out` the text of raw line `raw`: `text`, `syntax` ([`syntax_of`],
+/// lexed from `state`) and `found`, the `[start, end)` pairs the find bar's
+/// query matches (`FindResults` gives the matches' order). A line too long to
+/// go whole has `width`, all its columns, and `at`, the column `text` starts
+/// at; `syntax` and `found` then keep what touches `text`. Every column counts
+/// from the line's start.
+fn set_text(
+    out: &mut VarDictionary,
+    raw: &[u8],
+    syntax: &Syntax,
+    state: LineState,
+    part: &LinePart,
+) {
+    let shown = part_of(&shown(raw), &part.columns);
+    out.set("text", &gstr(&shown.text));
+    if !shown.is_whole() {
+        out.set("at", to_i64(shown.columns.start));
+        out.set("width", to_i64(shown.width));
+    }
+    out.set("syntax", &syntax_of(syntax, raw, state, &shown.columns));
+    let Some(query) = part.find else {
+        return;
+    };
+    let found: PackedInt32Array = query
+        .line_ranges(raw)
+        .into_iter()
+        .filter(|&(start, end)| {
+            (start as usize) < shown.columns.end && end as usize > shown.columns.start
+        })
+        .flat_map(|(start, end)| [start, end])
+        .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
+        .collect();
+    if !found.is_empty() {
+        out.set("found", &found);
+    }
+}
+
+/// One diff line: `{index, kind, old, new, text, no_newline, hl, syntax}`,
+/// with `at`, `width` and `found` as [`set_text`] says.
 /// `kind` 0 = hunk header, 1 = context, 2 = added, 3 = removed; line numbers
 /// are 0 when absent; `hl` is the changed `[start, end)` character range
 /// against the paired line (empty when none); `syntax` holds
@@ -2301,11 +2378,11 @@ pub fn diff_line(
     index: usize,
     syntax: &Syntax,
     states: &DiffStates,
+    part: &LinePart,
 ) -> VarDictionary {
     let Some(line) = diff.line(index) else {
         return VarDictionary::new();
     };
-    let text = display_text(line.text);
     let kind: i64 = match line.kind {
         LineKind::Hunk => 0,
         LineKind::Context => 1,
@@ -2320,7 +2397,7 @@ pub fn diff_line(
             hl.push(i32::try_from(end).unwrap_or(i32::MAX));
         }
     } else if let Some(other) = diff.partner(index).and_then(|p| diff.line(p)) {
-        let other = display_text(other.text);
+        let (text, other) = (shown(line.text), shown(other.text));
         let removed = line.kind == LineKind::Removed;
         let (old, new) = if removed {
             (&text, &other)
@@ -2333,24 +2410,22 @@ pub fn diff_line(
             hl.push(i32::try_from(end).unwrap_or(i32::MAX));
         }
     }
-    let syntax = if line.kind == LineKind::Hunk {
-        PackedInt32Array::new()
-    } else {
-        let removed = line.kind == LineKind::Removed;
-        let before = states.before(removed, line.old_line, line.new_line);
-        syntax_of(syntax, line.text, before)
-    };
     let mut out = vdict! {
         "index" => to_i64(index),
         "kind" => kind,
         "old" => i64::from(line.old_line.unwrap_or(0)),
         "new" => i64::from(line.new_line.unwrap_or(0)),
-        "text" => &gstr(&text),
         "no_newline" => line.no_newline,
         "hl" => &hl,
-        "syntax" => &syntax,
     };
-    mark_tabs(&mut out, line.text);
+    if line.kind == LineKind::Hunk {
+        out.set("text", &gstr(&display_text(line.text)));
+        out.set("syntax", &PackedInt32Array::new());
+    } else {
+        let removed = line.kind == LineKind::Removed;
+        let before = states.before(removed, line.old_line, line.new_line);
+        set_text(&mut out, line.text, syntax, before, part);
+    }
     if let Some(moved) = moved {
         out.set("moved", moved.direction);
         out.set("moved_first", moved.first);
@@ -2382,11 +2457,23 @@ fn moved_of(diff: &FileDiff, index: usize) -> Option<MovedEnd> {
     })
 }
 
-/// `start, end, token kind` triples of the syntax tokens of a raw line, in
-/// columns of its displayed text, lexed from `state`.
-fn syntax_of(syntax: &Syntax, raw: &[u8], state: LineState) -> PackedInt32Array {
+/// `start, end, token kind` triples of the syntax tokens of a raw line that
+/// touch `columns` of its displayed text, lexed from `state`.
+fn syntax_of(
+    syntax: &Syntax,
+    raw: &[u8],
+    state: LineState,
+    columns: &Range<usize>,
+) -> PackedInt32Array {
     let mut out = PackedInt32Array::new();
+    // Past any column the characters it colours reach, tabs included.
+    if columns.start >= MAX_LEXED_CHARS * TAB_WIDTH {
+        return out;
+    }
     for token in syntax.highlight_line_from(raw, state) {
+        if token.end <= columns.start || token.start >= columns.end {
+            continue;
+        }
         out.push(i32::try_from(token.start).unwrap_or(i32::MAX));
         out.push(i32::try_from(token.end).unwrap_or(i32::MAX));
         out.push(token.kind.id());
@@ -2417,33 +2504,28 @@ fn plain_line(
     raw: &[u8],
     syntax: &Syntax,
     state: LineState,
+    part: &LinePart,
 ) -> VarDictionary {
-    let text = display_text(raw);
     let mut out = vdict! {
         "index" => -1,
         "kind" => kind,
         "old" => i64::from(old),
         "new" => i64::from(new),
-        "text" => &gstr(&text),
         "no_newline" => false,
         "hl" => &PackedInt32Array::new(),
-        "syntax" => &syntax_of(syntax, raw, state),
     };
-    mark_tabs(&mut out, raw);
+    set_text(&mut out, raw, syntax, state, part);
     out
 }
 
-/// Gives a line with tabs `tabs`, the columns where they start in its
-/// shown `text`, so a find matches the tabs ([`mark_found`]).
-fn mark_tabs(line: &mut VarDictionary, raw: &[u8]) {
-    let tabs = tab_columns(raw);
-    if !tabs.is_empty() {
-        let tabs: PackedInt32Array = tabs
-            .iter()
-            .map(|&n| i32::try_from(n).unwrap_or(i32::MAX))
-            .collect();
-        line.set("tabs", &tabs);
-    }
+/// A row without a line's text (the end row, a marker, an empty file's row).
+fn empty_line(kind: i64, new: u32) -> VarDictionary {
+    let part = LinePart {
+        columns: 0..0,
+        find: None,
+    };
+    let state = LineState::default();
+    plain_line(kind, 0, new, b"", &Syntax::plain(), state, &part)
 }
 
 /// Rows `start..start + count` of a diff as shown, with its open gaps (see
@@ -2458,6 +2540,7 @@ pub fn diff_rows(
     split: bool,
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
     let Some(diff) = state.diff() else {
@@ -2476,20 +2559,24 @@ pub fn diff_rows(
         let line = match row {
             LayoutRow::Diff(row) if split => {
                 let (left, right) = diff.split_row(row).unwrap_or((None, None));
-                let side = |line: Option<usize>| {
-                    line.map(|l| diff_line(diff, l, &syntax, states))
+                // An unchanged line shows on both sides: its matches are
+                // marked on the right, where core counts it.
+                let unmarked = part.unmarked();
+                let on_left = if left == right { &unmarked } else { part };
+                let side = |line: Option<usize>, part: &LinePart| {
+                    line.map(|l| diff_line(diff, l, &syntax, states, part))
                         .unwrap_or_default()
                 };
                 out.push(&vdict! {
-                    "left" => &side(left),
-                    "right" => &side(right),
+                    "left" => &side(left, on_left),
+                    "right" => &side(right, part),
                 });
                 continue;
             }
-            LayoutRow::Diff(index) => diff_line(diff, index, &syntax, states),
+            LayoutRow::Diff(index) => diff_line(diff, index, &syntax, states, part),
             LayoutRow::Header(header) => {
                 let index = diff.hunks.get(header.hunk).map_or(0, |h| h.line);
-                let mut line = diff_line(diff, index, &Syntax::plain(), states);
+                let mut line = diff_line(diff, index, &Syntax::plain(), states, part);
                 line.set("text", &gstr(&header.text(diff)));
                 with_expanders(line, header.hunk)
             }
@@ -2499,12 +2586,11 @@ pub fn diff_rows(
                     .and_then(|f| f.line(old))
                     .unwrap_or_default();
                 let before = states.before(false, Some(old), Some(new));
-                plain_line(1, old, new, text, &syntax, before)
+                plain_line(1, old, new, text, &syntax, before, part)
             }
-            LayoutRow::End => with_expanders(
-                plain_line(0, 0, 0, b"", &Syntax::plain(), LineState::default()),
-                layout.gap_count().saturating_sub(1),
-            ),
+            LayoutRow::End => {
+                with_expanders(empty_line(0, 0), layout.gap_count().saturating_sub(1))
+            }
             // Side by side, a no-newline marker shows on its side only.
             LayoutRow::Marker(marker @ Marker::NoNewline { old, new }) if split => {
                 let side = |shown: bool| {
@@ -2519,16 +2605,17 @@ pub fn diff_rows(
             }
             LayoutRow::Marker(marker) => marker_line(&marker),
             LayoutRow::Blank if split => {
-                let line = plain_line(1, 0, 1, b"", &syntax, LineState::default());
+                let line = empty_line(1, 1);
                 out.push(&vdict! { "left" => &VarDictionary::new(), "right" => &line });
                 continue;
             }
-            LayoutRow::Blank => plain_line(1, 0, 1, b"", &syntax, LineState::default()),
+            LayoutRow::Blank => empty_line(1, 1),
         };
         if split {
-            // Two dictionaries: marking one side (`mark_found`) leaves the
-            // other alone.
-            out.push(&vdict! { "left" => &line.duplicate_shallow(), "right" => &line });
+            // The same line on both sides, its matches marked on the right.
+            let mut left = line.duplicate_shallow();
+            left.remove("found");
+            out.push(&vdict! { "left" => &left, "right" => &line });
         } else {
             out.push(&line);
         }
@@ -2770,68 +2857,6 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// on a skipped commit: git found no earlier one to give it to) and `from`
 /// (the file the line came from when it is none of the names the file had:
 /// lines copied from another file; else "").
-/// Adds `found`, the `[start, end)` pairs `query` matches, to each text line
-/// of `rows` (side by side, to the sides of `{left, right}` rows that core
-/// counts: an unchanged line's right side only, and in the resolver a base
-/// line's): a find in a diff, the resolver or the blame (`FindResults`
-/// gives the matches' order).
-pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split: bool) {
-    let Some(query) = query else {
-        return;
-    };
-    let mark = |line: &mut VarDictionary| {
-        let kind = line.get("kind").and_then(|v| v.try_to::<i64>().ok());
-        // Text lines only: not hunk headers (0) or marker rows (5).
-        if !matches!(kind, Some(1..=4)) || line.contains_key("found") {
-            return;
-        }
-        let Some(text) = line.get("text").and_then(|v| v.try_to::<GString>().ok()) else {
-            return;
-        };
-        let tabs: Vec<u32> = line
-            .get("tabs")
-            .and_then(|v| v.try_to::<PackedInt32Array>().ok())
-            .map(|t| {
-                t.as_slice()
-                    .iter()
-                    .map(|&n| u32::try_from(n).unwrap_or(0))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let ranges = query.shown_ranges(&text.to_string(), &tabs);
-        if ranges.is_empty() {
-            return;
-        }
-        let pairs: PackedInt32Array = ranges
-            .iter()
-            .flat_map(|&(start, end)| [start, end])
-            .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
-            .collect();
-        line.set("found", &pairs);
-    };
-    for mut row in rows.iter_shared() {
-        if split {
-            for side in ["left", "right"] {
-                if let Some(Ok(mut line)) = row.get(side).map(|v| v.try_to::<VarDictionary>()) {
-                    // An unchanged line shows on both sides: tinted on the
-                    // right only, where core counts it (`FindResults::in_diff`).
-                    let context = line.get("kind").and_then(|v| v.try_to::<i64>().ok()) == Some(1);
-                    let base = line
-                        .get("side")
-                        .and_then(|v| v.try_to::<GString>().ok())
-                        .is_some_and(|s| s == "base");
-                    if side == "left" && (context || base) {
-                        continue;
-                    }
-                    mark(&mut line);
-                }
-            }
-        } else {
-            mark(&mut row);
-        }
-    }
-}
-
 ///
 /// `names` are the names the file had (its history's): a line from any
 /// other path came from another file.
@@ -2840,6 +2865,7 @@ pub fn blame_rows(
     names: &[PathBuf],
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let focus = blame.focus();
     let table = blame.table();
@@ -2855,6 +2881,7 @@ pub fn blame_rows(
             table.line_text(line),
             &syntax,
             table.line_state(line),
+            part,
         );
         match table.commit_of(line) {
             Some(commit) => {
@@ -3020,12 +3047,13 @@ pub fn line_change_lines(
     change: &gitbello_core::line_log::LineDiff,
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let end = start.saturating_add(count).min(change.row_count());
     (start..end)
         .map(|row| {
             let line = change.line_of_row(row);
-            diff_line(&change.diff, line, &change.syntax, &change.states)
+            diff_line(&change.diff, line, &change.syntax, &change.states, part)
         })
         .collect()
 }
@@ -3088,6 +3116,7 @@ pub fn definition_lines(
     view: &str,
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
     let Some(found) = state
@@ -3110,6 +3139,7 @@ pub fn definition_lines(
             &found.lines[at],
             &found.syntax,
             state,
+            part,
         ));
     }
     out
@@ -3394,6 +3424,7 @@ pub fn search_preview_lines(
     search: &RepoSearch,
     start: usize,
     count: usize,
+    part: &LinePart,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
     let Some(preview) = search.preview() else {
@@ -3431,12 +3462,12 @@ pub fn search_preview_lines(
         let (mut row, marks, inserted) = match replacer {
             Some(replacer) if !ranges.is_empty() => {
                 let p = preview_replace(&String::from_utf8_lossy(raw), ranges, replacer);
-                let row = plain_line(1, number, number, p.text.as_bytes(), &syntax, state);
+                let row = plain_line(1, number, number, p.text.as_bytes(), &syntax, state, part);
                 let marks = display_ranges(&p.text, &p.old);
                 (row, marks, display_ranges(&p.text, &p.new))
             }
             _ => {
-                let row = plain_line(1, number, number, raw, &syntax, state);
+                let row = plain_line(1, number, number, raw, &syntax, state, part);
                 let marks = if ranges.is_empty() {
                     Vec::new()
                 } else {

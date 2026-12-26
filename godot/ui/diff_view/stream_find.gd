@@ -102,8 +102,8 @@ func open() -> void:
 	var panel: DiffPanel = _focused_card()
 	if panel != null:
 		var view: DiffView = panel.view()
-		var selected: String = view.selected_text()
-		if not selected.is_empty() and not selected.contains("\n"):
+		var selected: String = DiffFind.selection_to_find(view)
+		if not selected.is_empty():
 			text = selected
 		var caret: Vector2i = view.selection_caret()
 		if view.has_selection():

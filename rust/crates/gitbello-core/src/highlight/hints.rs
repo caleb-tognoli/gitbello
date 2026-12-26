@@ -154,39 +154,34 @@ impl Syntax {
         bytes: &[u8],
         lex: impl FnOnce(&str) -> (Vec<super::Token>, LineState),
     ) -> (Vec<super::Token>, LineState) {
-        use crate::diff::{MAX_DISPLAY_CHARS, TAB_WIDTH};
+        use super::MAX_LEXED_CHARS;
+        use crate::diff::TAB_WIDTH;
         if self.language.is_none() {
             return (Vec::new(), LineState::default());
         }
         // Borrowed when the line is valid UTF-8 (no copy per line).
         let text = String::from_utf8_lossy(raw_line(bytes));
         if !text.contains('\t') {
-            let (mut tokens, next) = lex(&text);
-            clip(&mut tokens, MAX_DISPLAY_CHARS);
-            return (tokens, next);
+            return lex(&text);
         }
-        // The display column of each character, and of the end.
-        let mut columns = Vec::with_capacity(text.len() + 1);
+        // The display column of each character that is coloured, and of the
+        // end.
+        let mut columns = Vec::with_capacity(text.len().min(MAX_LEXED_CHARS) + 1);
         let mut column = 0;
-        let mut shown = None;
-        for ch in text.chars() {
-            if shown.is_none() && column >= MAX_DISPLAY_CHARS {
-                shown = Some(column);
-            }
-            columns.push(column);
+        columns.push(column);
+        for ch in text.chars().take(MAX_LEXED_CHARS) {
             column += if ch == '\t' {
                 TAB_WIDTH - column % TAB_WIDTH
             } else {
                 1
             };
+            columns.push(column);
         }
-        columns.push(column);
         let (mut tokens, next) = lex(&text);
         for token in &mut tokens {
             token.start = columns[token.start];
             token.end = columns[token.end];
         }
-        clip(&mut tokens, shown.unwrap_or(column));
         (tokens, next)
     }
 }
@@ -201,14 +196,6 @@ pub fn line_text(bytes: &[u8]) -> String {
 /// the shown text drops too ([`crate::diff::strip_bom`]).
 fn raw_line(bytes: &[u8]) -> &[u8] {
     crate::diff::strip_bom(bytes.strip_suffix(b"\r").unwrap_or(bytes))
-}
-
-/// Cuts `tokens` at column `limit`.
-fn clip(tokens: &mut Vec<super::Token>, limit: usize) {
-    tokens.retain(|t| t.start < limit);
-    if let Some(last) = tokens.last_mut() {
-        last.end = last.end.min(limit);
-    }
 }
 
 #[cfg(test)]
@@ -261,11 +248,11 @@ mod tests {
         let csv = Syntax::new(Language::by_id("csv"), &lines("a;b\nc;d"));
         assert_eq!(csv.hints.delimiter, Some(';'));
         assert_eq!(spans(&csv, b"x;y").len(), 3);
-        // Tokens stop where the displayed text is cut.
-        let long = format!("\t\"{}\"", "a".repeat(crate::diff::MAX_DISPLAY_CHARS * 2));
+        // Tokens stop where lexing does, the tab before them as wide as shown.
+        let long = format!("\t\"{}\"", "a".repeat(crate::highlight::MAX_LEXED_CHARS));
         let rust = Syntax::new(Language::by_id("rust"), &[]);
-        let cut = crate::diff::MAX_DISPLAY_CHARS;
-        assert_eq!(spans(&rust, long.as_bytes()), [(4, cut, "string")]);
+        let end = crate::highlight::MAX_LEXED_CHARS + 3;
+        assert_eq!(spans(&rust, long.as_bytes()), [(4, end, "string")]);
         assert!(spans(&Syntax::plain(), b"\tfn").is_empty());
     }
 

@@ -913,6 +913,24 @@ file           keystroke (median, worst)   re-parse
 60,000 lines   6.1 ms, 6.7 ms              5.9 ms
 ```
 
+### In a very long line
+
+`long_line_bench`, release build, Windows, windowed at 170 Hz (5.9 ms a frame): a minified
+file of 964 KB in one line, edited, in the Changes diff. Before, the view got only the
+line's first 2,000 characters; now it gets the columns on screen
+([DIFF_VIEW.md](DIFF_VIEW.md#long-lines)). Medians of 40, with the slowest:
+
+| | Before | After |
+|---|---|---|
+| A key at the line's start, until its frame | 321 ms (479) | 27 ms (38) |
+| A key at the line's end, until its frame | 322 ms (425) | 25 ms (31) |
+| An arrow key | 74 ms (85) | 0.4 ms (0.6) |
+| End | 76 ms, stopped at column 2,001 | 0.4 ms, at column 964,519 |
+| Scrolling sideways, 40 or 5,000 columns a frame | 5.9 ms (9.7), to column 2,001 | 5.9 ms (6.4), to the end |
+
+A key misses one 60 Hz frame (16.7 ms) by 8 to 10 ms there. The same key in a file of short
+lines takes 16 to 18 ms, before and after.
+
 ## Absorb
 
 Release build, Windows, `gitbello-cli absorb <repo> --time` on a 200-commit

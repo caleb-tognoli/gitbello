@@ -80,8 +80,8 @@ func _ready() -> void:
 	dragger_visibility = SplitContainer.DRAGGER_HIDDEN_COLLAPSED
 	_apply_theme()
 	_files.current_changed.connect(_on_file_changed)
-	_diff_panel.set_source(func(start: int, count: int) -> Array:
-		return session.commit_diff_lines(start, count) if session != null else [])
+	_diff_panel.set_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.commit_diff_lines(start, count, columns) if session != null else [])
 	_diff_panel.set_image_source(func(side: String) -> Dictionary:
 		return session.image_side("commit", side) if session != null else {})
 	_diff_panel.set_markdown_source(func(start: int, count: int) -> Array:
@@ -94,8 +94,8 @@ func _ready() -> void:
 	_diff_panel.file_link_requested.connect(func(path: String) -> void:
 		if session != null:
 			DiffPanel.show_linked_file(_files, session.toplevel(), path))
-	_diff_panel.set_split_source(func(start: int, count: int) -> Array:
-		return session.diff_split_rows("commit", start, count) if session != null else [])
+	_diff_panel.set_split_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.diff_split_rows("commit", start, count, columns) if session != null else [])
 	_diff_panel.set_minimap_sources(
 		func(split: bool, first: int, rows: int, columns: int, row_px: int, char_px: int,
 				palette: PackedColorArray) -> PackedByteArray:

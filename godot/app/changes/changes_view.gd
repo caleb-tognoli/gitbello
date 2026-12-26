@@ -208,8 +208,8 @@ func _ready() -> void:
 	_diff_panel.whole_file_requested.connect(func(whole: bool) -> void:
 		session.show_whole_diff("changes", whole))
 	_diff_panel.whitespace_shown_requested.connect(func() -> void: session.show_whitespace("changes"))
-	_diff_panel.set_source(func(start: int, count: int) -> Array:
-		return session.diff_lines(start, count) if session != null else [])
+	_diff_panel.set_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.diff_lines(start, count, columns) if session != null else [])
 	_diff_panel.set_image_source(func(side: String) -> Dictionary:
 		return session.image_side("changes", side) if session != null else {})
 	_diff_panel.set_markdown_source(func(start: int, count: int) -> Array:
@@ -223,8 +223,8 @@ func _ready() -> void:
 		if session != null and not DiffPanel.show_linked_file(_list, session.toplevel(), path):
 			if feedback != null and feedback.toasts != null:
 				feedback.toasts.show_toast("Cannot open the file", path))
-	_diff_panel.set_split_source(func(start: int, count: int) -> Array:
-		return session.diff_split_rows("changes", start, count) if session != null else [])
+	_diff_panel.set_split_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.diff_split_rows("changes", start, count, columns) if session != null else [])
 	_diff_panel.set_minimap_sources(
 		func(split: bool, first: int, rows: int, columns: int, row_px: int, char_px: int,
 				palette: PackedColorArray) -> PackedByteArray:

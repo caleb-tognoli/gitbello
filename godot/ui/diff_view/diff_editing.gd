@@ -34,6 +34,8 @@ extends RefCounted
 ## Toggle comment's (`diff.toggle_comment`: Ctrl+K or Ctrl+/ unless changed).
 
 const TAB_WIDTH: int = 4
+## A column past any line's end.
+const PAST_END: int = 1 << 30
 ## How long an edit's caret waits for its rows before it shows anyway (s).
 const ROWS_WAIT_SEC: float = 0.3
 ## How often keys held for a draft being read check it, and how long they
@@ -253,7 +255,7 @@ func copy() -> bool:
 		_line_copy = ""
 		clipboard_set.call(session.draft_range_text(ends[0], ends[1]))
 	else:
-		_line_copy = _text(_caret.x) + "\n"
+		_line_copy = session.draft_line_text(_caret.x) + "\n"
 		clipboard_set.call(_line_copy)
 	return true
 
@@ -479,13 +481,7 @@ func _rows_late() -> void:
 ## Enter: a new line with the indent of the line it breaks.
 func _new_line() -> void:
 	var ends: Array[Vector2i] = _ordered()
-	var text: String = _text(ends[0].x)
-	var stops: PackedInt32Array = _stops(text)
-	var at: int = _index(stops, ends[0].y)
-	var indent: int = 0
-	while indent < mini(at, text.length()) and text[indent] in [" ", "\t"]:
-		indent += 1
-	_replace(ends[0], ends[1], "\n" + text.substr(0, indent), "type")
+	_replace(ends[0], ends[1], "\n" + session.draft_indent_before(ends[0].x, ends[0].y), "type")
 
 
 ## Tab: indents the selected lines when the selection spans lines, else
@@ -618,35 +614,14 @@ func _move(to: Vector2i, extend: bool, keep_goal: bool = false) -> void:
 ## The caret one character (or with `word`, one word) left or right of
 ## `at`, across line ends.
 func _step(at: Vector2i, forward: bool, word: bool) -> Vector2i:
-	var text: String = _text(at.x)
-	var stops: PackedInt32Array = _stops(text)
-	var i: int = _index(stops, at.y)
-	var length: int = text.length()
+	var column: int = session.draft_step(at.x, at.y, forward, word)
+	if column >= 0:
+		return Vector2i(at.x, column)
 	if forward:
-		if i >= length:
-			var next: int = _skip_blocks(at.x + 1, true)
-			return Vector2i(next, 0) if next >= 0 and next < _lines() else at
-		if not word:
-			return Vector2i(at.x, stops[i + 1])
-		while i < length and _class(text[i]) == 0:
-			i += 1
-		if i < length:
-			var kind: int = _class(text[i])
-			while i < length and _class(text[i]) == kind:
-				i += 1
-		return Vector2i(at.x, stops[i])
-	if i <= 0:
-		var previous: int = _skip_blocks(at.x - 1, false) if at.x > 0 else -1
-		return Vector2i(previous, _width(previous)) if previous >= 0 else at
-	if not word:
-		return Vector2i(at.x, stops[i - 1])
-	while i > 0 and _class(text[i - 1]) == 0:
-		i -= 1
-	if i > 0:
-		var kind: int = _class(text[i - 1])
-		while i > 0 and _class(text[i - 1]) == kind:
-			i -= 1
-	return Vector2i(at.x, stops[i])
+		var next: int = _skip_blocks(at.x + 1, true)
+		return Vector2i(next, 0) if next >= 0 and next < _lines() else at
+	var previous: int = _skip_blocks(at.x - 1, false) if at.x > 0 else -1
+	return Vector2i(previous, _width(previous)) if previous >= 0 else at
 
 
 ## Up or Down `delta` lines, keeping the column Up and Down started from.
@@ -721,11 +696,9 @@ func _jump_to_change(forward: bool) -> void:
 
 ## Home: the line's indent, or its start when the caret is there already.
 func _home_column() -> int:
-	var text: String = _text(_caret.x)
-	var indent: int = 0
-	while indent < text.length() and text[indent] in [" ", "\t"]:
-		indent += 1
-	var column: int = _stops(text)[indent]
+	var column: int = 0
+	for blank: String in session.draft_indent_before(_caret.x, PAST_END):
+		column += TAB_WIDTH - column % TAB_WIDTH if blank == "\t" else 1
 	return 0 if _caret.y == column else column
 
 
@@ -750,7 +723,7 @@ func _show() -> void:
 		elif _anchor.x < _caret.x:
 			from = Vector2i(_next_editable(_lower_row(_anchor.x)), 0)
 		else:
-			from = Vector2i(_prev_editable(_lower_row(_anchor.x) - 1), 1 << 20)
+			from = Vector2i(_prev_editable(_lower_row(_anchor.x) - 1), PAST_END)
 	_own = true
 	_view.set_text_selection(from, Vector2i(row, _view.text_column(row, _caret.y)), _scroll)
 	_own = false
@@ -871,13 +844,8 @@ func _lines() -> int:
 	return int(session.draft_status().get("lines", 0)) if session != null else 0
 
 
-func _text(line: int) -> String:
-	return session.draft_line_text(line) if session != null and line >= 0 else ""
-
-
 func _width(line: int) -> int:
-	var stops: PackedInt32Array = _stops(_text(line))
-	return stops[stops.size() - 1]
+	return session.draft_width(line) if session != null and line >= 0 else 0
 
 
 ## `column` on `line`, moved to the nearest character boundary (out of a
@@ -885,8 +853,7 @@ func _width(line: int) -> int:
 func _snap(line: int, column: int) -> int:
 	if session == null or not bool(session.draft_status().get("ready", false)):
 		return column
-	var stops: PackedInt32Array = _stops(_text(line))
-	return stops[_index(stops, column)]
+	return session.draft_nearest(line, column)
 
 
 func _clamped(at: Vector2i, lines: int) -> Vector2i:
@@ -898,33 +865,3 @@ func _ordered() -> Array[Vector2i]:
 	if _anchor.x < _caret.x or (_anchor.x == _caret.x and _anchor.y <= _caret.y):
 		return [_anchor, _caret]
 	return [_caret, _anchor]
-
-
-## The display column of each character boundary of `text`: 0, then after
-## each character (a tab reaches the next multiple of `TAB_WIDTH`).
-static func _stops(text: String) -> PackedInt32Array:
-	var stops: PackedInt32Array = PackedInt32Array([0])
-	var column: int = 0
-	for ch: String in text:
-		column += TAB_WIDTH - column % TAB_WIDTH if ch == "\t" else 1
-		stops.append(column)
-	return stops
-
-
-## The boundary nearest display column `column` (the left one on a tie).
-static func _index(stops: PackedInt32Array, column: int) -> int:
-	var i: int = stops.bsearch(column)
-	if i >= stops.size():
-		return stops.size() - 1
-	if stops[i] == column or i == 0:
-		return i
-	return i if stops[i] - column < column - stops[i - 1] else i - 1
-
-
-## 0 = space, 1 = word character, 2 = anything else.
-static func _class(c: String) -> int:
-	if c == " " or c == "\t":
-		return 0
-	if c == "_" or c.is_valid_int() or c.is_valid_unicode_identifier():
-		return 1
-	return 2

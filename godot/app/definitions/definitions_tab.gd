@@ -98,8 +98,8 @@ func _ready() -> void:
 	add_child(_code_area)
 	_code.number_columns = 1
 	_code.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_code.source = func(start: int, count: int) -> Array:
-		return session.definition_lines(_view_id, start, count) if session != null else []
+	_code.source = func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.definition_lines(_view_id, start, count, columns) if session != null else []
 	_code.gui_input.connect(_on_code_key)
 	_code.context_menu_requested.connect(func(_row: int, at: Vector2) -> void:
 		_menu.open(Menus.definition_code(), _code.get_screen_position() + at))

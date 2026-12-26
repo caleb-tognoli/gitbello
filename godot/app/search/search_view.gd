@@ -231,8 +231,8 @@ func _ready() -> void:
 	_right.add_child(_preview_split)
 	_preview_split.set_area(_preview_area)
 	_preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_preview.source = func(start: int, count: int) -> Array:
-		return session.repo_search_preview_lines(start, count) if session != null else []
+	_preview.source = func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.repo_search_preview_lines(start, count, columns) if session != null else []
 	_preview.context_menu_requested.connect(func(_row: int, at_position: Vector2) -> void:
 		_popup_menu(Menus.search_preview(), _preview.get_screen_position() + at_position))
 	_preview.editor = DiffEditing.new(_preview)

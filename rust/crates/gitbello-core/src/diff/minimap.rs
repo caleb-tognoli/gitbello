@@ -11,7 +11,7 @@ use crate::merge::{ConflictFile, ConflictLayout, ConflictRow, ConflictRowKind};
 
 use std::ops::Range;
 
-use super::{changed_ranges, display_text, DiffLayout, FileDiff, LayoutRow, LineKind, OldFile};
+use super::{changed_ranges, shown, DiffLayout, FileDiff, LayoutRow, LineKind, OldFile};
 
 /// What a minimap line shows, and so its background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +170,7 @@ impl<'a> DiffMinimap<'a> {
         }
         let line = self.diff.line(index)?;
         let other = self.diff.line(self.diff.partner(index)?)?;
-        let (this, other) = (display_text(line.text), display_text(other.text));
+        let (this, other) = (shown(line.text), shown(other.text));
         match line.kind {
             LineKind::Removed => changed_ranges(&this, &other).map(|(old, _)| old),
             LineKind::Added => changed_ranges(&other, &this).map(|(_, new)| new),
@@ -534,7 +534,7 @@ fn draw_line(
         canvas.fill(from, to, top, bottom, color);
     }
     if !line.text.is_empty() {
-        let text = display_text(line.text);
+        let text = shown(line.text);
         let tokens = syntax.highlight_line_from(line.text, line.state);
         let block_px = (row_px - row_px / 3).max(1);
         let mut token = 0;

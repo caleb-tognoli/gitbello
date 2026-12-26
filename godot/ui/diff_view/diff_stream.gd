@@ -1221,10 +1221,10 @@ func _live(panel: DiffPanel) -> bool:
 ## Connects a new panel once: every source and request reads the slot its
 ## card shows now, so a reused panel never reaches the file it showed before.
 func _bind(panel: DiffPanel) -> void:
-	panel.set_source(func(start: int, count: int) -> Array:
-		return session.slot_diff_lines(slot_of(panel), start, count) if _live(panel) else [])
-	panel.set_split_source(func(start: int, count: int) -> Array:
-		return session.diff_split_rows(slot_of(panel), start, count) if _live(panel) else [])
+	panel.set_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.slot_diff_lines(slot_of(panel), start, count, columns) if _live(panel) else [])
+	panel.set_split_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.diff_split_rows(slot_of(panel), start, count, columns) if _live(panel) else [])
 	panel.set_image_source(func(side: String) -> Dictionary:
 		return session.image_side(slot_of(panel), side) if _live(panel) else {})
 	panel.set_markdown_source(func(start: int, count: int) -> Array:

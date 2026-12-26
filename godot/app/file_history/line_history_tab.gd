@@ -98,8 +98,8 @@ func _ready() -> void:
 	_code_area.clip_contents = true
 	add_child(_code_area)
 	_code.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_code.source = func(start: int, count: int) -> Array:
-		return session.line_change_lines(_view_id, start, count) if session != null else []
+	_code.source = func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.line_change_lines(_view_id, start, count, columns) if session != null else []
 	_code.change_source = func(_split: bool, from_row: int, forward: bool) -> int:
 		return session.line_change_row(_view_id, from_row, forward) if session != null else -1
 	_code.gui_input.connect(_on_code_key)

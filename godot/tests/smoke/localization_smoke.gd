@@ -55,7 +55,7 @@ func run() -> void:
 
 	var hidden: Array[int] = [1]
 	var diff: DiffView = DiffView.new()
-	diff.source = func(_start: int, _count: int) -> Array:
+	diff.source = func(_start: int, _count: int, _columns: Vector2i) -> Array:
 		return [{"kind": DiffView.KIND_HUNK, "text": "@@", "expand": "both", "gap": 1, "hidden": hidden[0]}]
 	main.add_child(diff)
 	diff.show_lines(1, 1, false)

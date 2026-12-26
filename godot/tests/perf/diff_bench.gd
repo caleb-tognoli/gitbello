@@ -84,9 +84,9 @@ func _ready() -> void:
 	var panel: DiffPanel = PANEL.instantiate() as DiffPanel
 	add_child(panel)
 	panel.size = get_viewport().get_visible_rect().size
-	panel.set_source(func(start: int, count: int) -> Array: return session.diff_lines(start, count))
-	panel.set_split_source(func(start: int, count: int) -> Array:
-		return session.diff_split_rows("changes", start, count))
+	panel.set_source(func(start: int, count: int, columns: Vector2i) -> Array: return session.diff_lines(start, count, columns))
+	panel.set_split_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.diff_split_rows("changes", start, count, columns))
 	if not OS.get_cmdline_user_args().has("--no-minimap"):
 		panel.set_minimap_sources(
 			func(split: bool, first: int, count: int, columns: int, row_px: int, char_px: int,

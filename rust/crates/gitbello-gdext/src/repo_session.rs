@@ -41,7 +41,7 @@ use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::worktree_path;
 use godot::prelude::*;
 
-use crate::convert::{self, cleanup_row_dict, error_dict, gstr, path_str, to_i64};
+use crate::convert::{self, cleanup_row_dict, error_dict, gstr, path_str, to_i64, LinePart};
 use crate::runtime_cell;
 
 /// One open repository or worktree tab (ARCHITECTURE §3.5). Created by
@@ -3152,6 +3152,50 @@ impl RepoSession {
         .unwrap_or(column)
     }
 
+    /// The display width of draft line `line`.
+    #[func]
+    fn draft_width(&self, line: i64) -> i64 {
+        self.read(|s| s.draft().map(|d| to_i64(d.line_width(index_in(line)))))
+            .flatten()
+            .unwrap_or(0)
+    }
+
+    /// The caret column nearest display column `column` of draft line
+    /// `line`: inside a tab the nearer of its ends, past the end the end.
+    #[func]
+    fn draft_nearest(&self, line: i64, column: i64) -> i64 {
+        self.read(|s| {
+            s.draft()
+                .map(|d| to_i64(d.nearest(index_in(line), index_in(column))))
+        })
+        .flatten()
+        .unwrap_or(column)
+    }
+
+    /// Where the caret goes one character (`word`: one word) right
+    /// (`forward`) or left; -1 at the line's end or start.
+    #[func]
+    fn draft_step(&self, line: i64, column: i64, forward: bool, word: bool) -> i64 {
+        self.read(|s| {
+            s.draft()?
+                .step(index_in(line), index_in(column), forward, word)
+        })
+        .flatten()
+        .map_or(-1, to_i64)
+    }
+
+    /// The blanks draft line `line` starts with, up to display column
+    /// `column`.
+    #[func]
+    fn draft_indent_before(&self, line: i64, column: i64) -> GString {
+        self.read(|s| {
+            s.draft()
+                .map(|d| gstr(d.indent_before(index_in(line), index_in(column))))
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// The text of draft line `line`, without its ending.
     #[func]
     fn draft_line_text(&self, line: i64) -> GString {
@@ -3354,32 +3398,30 @@ impl RepoSession {
     /// no_newline, picked}` (kind 0 = hunk header, 1 = context, 2 = added,
     /// 3 = removed; picked is `all`, `none`, `partial` or empty when lines
     /// cannot be picked). See `convert::diff_rows` for headers' expanders
-    /// and the unchanged lines of open gaps (`index` -1).
+    /// and the unchanged lines of open gaps (`index` -1). Of a line too long
+    /// to go whole, `text` is the part in `columns` (`x` up to `y`; without
+    /// any, the first ones), with `at` and `width` (`convert::set_text`).
     #[func]
-    fn diff_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn diff_lines(
+        &self,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
+            let query = s.find_query(FindSlot::Diff(DiffSlot::Changes));
             if let Some(conflict) = s.conflict() {
-                let rows = convert::conflict_rows(conflict, false, start, count);
-                if s.resolver_in(DiffSlot::Changes).is_some() {
-                    convert::mark_found(
-                        &rows,
-                        s.find_query(FindSlot::Diff(DiffSlot::Changes)),
-                        false,
-                    );
-                }
-                return Some(rows);
+                let find = s.resolver_in(DiffSlot::Changes).and(query);
+                let part = LinePart::new(columns, find);
+                return Some(convert::conflict_rows(conflict, false, start, count, &part));
             }
-            let lines = convert::diff_rows(s.diff()?, false, start, count);
+            let part = LinePart::new(columns, query);
+            let lines = convert::diff_rows(s.diff()?, false, start, count, &part);
             for mut line in lines.iter_shared() {
                 mark_picked(&mut line, s.diff_picks());
             }
-            convert::mark_found(
-                &lines,
-                s.find_query(FindSlot::Diff(DiffSlot::Changes)),
-                false,
-            );
             Some(lines)
         })
         .flatten()
@@ -3390,19 +3432,22 @@ impl RepoSession {
     /// `{left, right}` with `diff_lines`-style lines or empty dictionaries.
     /// `diff_info().split_count` gives the number of rows.
     #[func]
-    fn diff_split_rows(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
+    fn diff_split_rows(
+        &self,
+        slot: GString,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         let slot = self.slot(&slot);
         self.read(|s| {
+            let part = LinePart::new(columns, s.find_query(FindSlot::Diff(slot)));
             if let Some(conflict) = s.resolver_in(slot) {
-                let rows = convert::conflict_rows(conflict, true, start, count);
-                convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), true);
-                return Some(rows);
+                return Some(convert::conflict_rows(conflict, true, start, count, &part));
             }
-            let state = slot_diff(s, slot)?;
-            let rows = convert::diff_rows(state, true, start, count);
-            convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), true);
+            let rows = convert::diff_rows(slot_diff(s, slot)?, true, start, count, &part);
             if slot == DiffSlot::Changes || changes_card(slot) {
                 for row in rows.iter_shared() {
                     for side in ["left", "right"] {
@@ -3976,17 +4021,24 @@ impl RepoSession {
 
     /// Like `diff_lines`, for the compare file diff.
     #[func]
-    fn compare_diff_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn compare_diff_lines(
+        &self,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
-            let rows = convert::diff_rows(s.compare_diff()?, false, start, count);
-            convert::mark_found(
-                &rows,
-                s.find_query(FindSlot::Diff(DiffSlot::Compare)),
+            let find = s.find_query(FindSlot::Diff(DiffSlot::Compare));
+            let part = LinePart::new(columns, find);
+            Some(convert::diff_rows(
+                s.compare_diff()?,
                 false,
-            );
-            Some(rows)
+                start,
+                count,
+                &part,
+            ))
         })
         .flatten()
         .unwrap_or_default()
@@ -4301,7 +4353,12 @@ impl RepoSession {
 
     /// See `convert::search_preview_lines`.
     #[func]
-    fn repo_search_preview_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn repo_search_preview_lines(
+        &self,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
@@ -4310,6 +4367,7 @@ impl RepoSession {
                 s.repo_search()?,
                 start,
                 count,
+                &LinePart::new(columns, None),
             ))
         })
         .flatten()
@@ -4754,13 +4812,24 @@ impl RepoSession {
 
     /// Rows of the change `show_line_change` picked, shaped as `diff_lines`.
     #[func]
-    fn line_change_lines(&self, view: GString, start: i64, count: i64) -> Array<VarDictionary> {
+    fn line_change_lines(
+        &self,
+        view: GString,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let view = view.to_string();
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             let change = s.line_history(&view)?.shown()?;
-            Some(convert::line_change_lines(change, start, count))
+            Some(convert::line_change_lines(
+                change,
+                start,
+                count,
+                &LinePart::new(columns, None),
+            ))
         })
         .flatten()
         .unwrap_or_default()
@@ -4814,11 +4883,25 @@ impl RepoSession {
 
     /// See `convert::definition_lines`.
     #[func]
-    fn definition_lines(&self, view: GString, start: i64, count: i64) -> Array<VarDictionary> {
+    fn definition_lines(
+        &self,
+        view: GString,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| convert::definition_lines(s, &view.to_string(), start, count))
-            .unwrap_or_default()
+        self.read(|s| {
+            convert::definition_lines(
+                s,
+                &view.to_string(),
+                start,
+                count,
+                &LinePart::new(columns, None),
+            )
+        })
+        .unwrap_or_default()
     }
 
     /// Shows the code of row `index` of `definitions_info`.
@@ -4856,14 +4939,18 @@ impl RepoSession {
 
     /// See `convert::blame_rows`.
     #[func]
-    fn blame_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn blame_lines(
+        &self,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             let names = s.file_history().map(|h| h.names()).unwrap_or_default();
-            let rows = convert::blame_rows(s.blame()?, &names, start, count);
-            convert::mark_found(&rows, s.find_query(FindSlot::Blame), false);
-            Some(rows)
+            let part = LinePart::new(columns, s.find_query(FindSlot::Blame));
+            Some(convert::blame_rows(s.blame()?, &names, start, count, &part))
         })
         .flatten()
         .unwrap_or_default()
@@ -4949,18 +5036,22 @@ impl RepoSession {
     /// Like `diff_lines`, for the diff in `slot`; only a Changes card's
     /// lines carry `picked`.
     #[func]
-    fn slot_diff_lines(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
+    fn slot_diff_lines(
+        &self,
+        slot: GString,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let slot = self.slot(&slot);
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
+            let part = LinePart::new(columns, s.find_query(FindSlot::Diff(slot)));
             if let Some(conflict) = s.resolver_in(slot) {
-                let rows = convert::conflict_rows(conflict, false, start, count);
-                convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
-                return Some(rows);
+                return Some(convert::conflict_rows(conflict, false, start, count, &part));
             }
-            let rows = convert::diff_rows(slot_diff(s, slot)?, false, start, count);
-            convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
+            let rows = convert::diff_rows(slot_diff(s, slot)?, false, start, count, &part);
             if changes_card(slot) {
                 for mut line in rows.iter_shared() {
                     mark_picked(&mut line, s.line_picks(slot));
@@ -5180,13 +5271,24 @@ impl RepoSession {
 
     /// Like `diff_lines`, for the commit file diff.
     #[func]
-    fn commit_diff_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn commit_diff_lines(
+        &self,
+        start: i64,
+        count: i64,
+        #[opt(default = Vector2i::ZERO)] columns: Vector2i,
+    ) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
-            let rows = convert::diff_rows(s.commit_diff()?, false, start, count);
-            convert::mark_found(&rows, s.find_query(FindSlot::Diff(DiffSlot::Commit)), false);
-            Some(rows)
+            let find = s.find_query(FindSlot::Diff(DiffSlot::Commit));
+            let part = LinePart::new(columns, find);
+            Some(convert::diff_rows(
+                s.commit_diff()?,
+                false,
+                start,
+                count,
+                &part,
+            ))
         })
         .flatten()
         .unwrap_or_default()

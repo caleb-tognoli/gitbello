@@ -4,8 +4,7 @@
 //!
 //! Each line is searched as its file holds it (tabs as tabs), one line at a
 //! time, and its matches are given in the columns the view shows
-//! ([`super::display_text`]: tabs expanded, long lines cut; a match past the
-//! cut is left out). A diff's
+//! ([`super::display_text`]: tabs expanded), however long it is. A diff's
 //! matches cover its lines and, once the old file is read, the unchanged
 //! lines its collapsed gaps hide; they are listed in the order of the whole
 //! file and placed in the rows shown with [`FindResults::locate`]. The
@@ -16,7 +15,7 @@ use std::cmp::Ordering;
 
 use super::layout::{DiffLayout, Expansion, LayoutRow, Located, OldFile};
 use super::minimap::StripMap;
-use super::{FileDiff, LineKind, MAX_DISPLAY_CHARS, TAB_WIDTH};
+use super::{FileDiff, LineKind, TAB_WIDTH};
 use crate::merge::{ConflictFile, ConflictLayout, ConflictRow, ConflictRowKind};
 
 /// Matches kept at most; past this the count says "more".
@@ -137,6 +136,9 @@ impl FindQuery {
     pub fn byte_ranges(&self, text: &str) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         match &self.matcher {
+            Matcher::Plain { folded, .. } if text.is_ascii() => {
+                self.ascii_ranges(text.as_bytes(), folded, &mut out);
+            }
             Matcher::Plain { folded, .. } => {
                 let chars: Vec<(usize, char)> = text.char_indices().collect();
                 let n = folded.len();
@@ -180,6 +182,42 @@ impl FindQuery {
         out
     }
 
+    /// [`FindQuery::byte_ranges`] of a plain query in an ASCII line: without
+    /// a list of its characters, for lines of megabytes.
+    fn ascii_ranges(&self, text: &[u8], folded: &[char], out: &mut Vec<(usize, usize)>) {
+        let Some(wanted) = folded
+            .iter()
+            .map(|&c| u8::try_from(c).ok().filter(u8::is_ascii))
+            .collect::<Option<Vec<u8>>>()
+        else {
+            return;
+        };
+        let n = wanted.len();
+        let (Some(&first), Some(&last)) = (wanted.first(), wanted.last()) else {
+            return;
+        };
+        let word = |b: u8| is_word(char::from(b));
+        let mut at = 0;
+        while at + n <= text.len() {
+            let here = &text[at..at + n];
+            let same = if self.match_case {
+                here == wanted.as_slice()
+            } else {
+                here.eq_ignore_ascii_case(&wanted)
+            };
+            let hit = same
+                && !(self.whole_word
+                    && ((word(first) && at > 0 && word(text[at - 1]))
+                        || (word(last) && text.get(at + n).is_some_and(|&b| word(b)))));
+            if hit {
+                out.push((at, at + n));
+                at += n;
+            } else {
+                at += 1;
+            }
+        }
+    }
+
     /// The matches in raw line bytes, in columns of the line as shown.
     pub fn line_ranges(&self, raw: &[u8]) -> Vec<(u32, u32)> {
         if !self.might_match(raw) {
@@ -188,23 +226,6 @@ impl FindQuery {
         let text = String::from_utf8_lossy(line_body(raw));
         let ranges = self.byte_ranges(&text);
         shown_columns(&text, &ranges)
-    }
-
-    /// The matches in a line as a row shows it (`shown`, its tabs expanded,
-    /// a tab starting at each column of `tabs`), in its columns.
-    pub fn shown_ranges(&self, shown: &str, tabs: &[u32]) -> Vec<(u32, u32)> {
-        let text = unexpand(shown, tabs);
-        let ranges = self.byte_ranges(&text);
-        shown_columns(&text, &ranges)
-    }
-
-    /// The matches in `text` (a line as its file holds it) that show: those
-    /// [`FindQuery::line_ranges`] counts, as byte offsets.
-    fn shown_byte_ranges(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut ranges = self.byte_ranges(text);
-        let shown = shown_columns(text, &ranges).len();
-        ranges.truncate(shown);
-        ranges
     }
 
     /// `text` with its matches replaced by `template` (a regex's groups
@@ -218,7 +239,7 @@ impl FindQuery {
         template: &str,
         only: Option<(u32, u32)>,
     ) -> Option<Replaced> {
-        let mut ranges = self.shown_byte_ranges(text);
+        let mut ranges = self.byte_ranges(text);
         if let Some(only) = only {
             let columns = shown_columns(text, &ranges);
             let at = columns.iter().position(|&c| c == only)?;
@@ -358,57 +379,6 @@ pub fn line_body(raw: &[u8]) -> &[u8] {
     super::strip_bom(raw.strip_suffix(b"\r").unwrap_or(raw))
 }
 
-/// The display columns where a line's tabs start (as [`super::display_text`]
-/// expands them), up to where it is cut.
-pub fn tab_columns(raw: &[u8]) -> Vec<u32> {
-    let body = line_body(raw);
-    if !body.contains(&b'\t') {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut column = 0;
-    for ch in String::from_utf8_lossy(body).chars() {
-        if column >= MAX_DISPLAY_CHARS {
-            break;
-        }
-        if ch == '\t' {
-            out.push(to_u32(column));
-        }
-        column += char_width(ch, column);
-    }
-    out
-}
-
-/// The line a row shows (`shown`) with its tabs back: the spaces each tab
-/// at a column of `tabs` expanded to.
-fn unexpand(shown: &str, tabs: &[u32]) -> String {
-    if tabs.is_empty() {
-        return shown.to_owned();
-    }
-    let mut out = String::with_capacity(shown.len());
-    let mut column = 0;
-    let mut skip = 0;
-    let mut next = tabs.iter().peekable();
-    for ch in shown.chars() {
-        if skip > 0 {
-            skip -= 1;
-            column += 1;
-            continue;
-        }
-        if next.peek().is_some_and(|&&t| t as usize == column) {
-            next.next();
-            out.push('\t');
-            let width = TAB_WIDTH - column % TAB_WIDTH;
-            skip = width - 1;
-            column += 1;
-            continue;
-        }
-        out.push(ch);
-        column += 1;
-    }
-    out
-}
-
 /// How many columns `ch` takes at `column`.
 fn char_width(ch: char, column: usize) -> usize {
     if ch == '\t' {
@@ -418,11 +388,16 @@ fn char_width(ch: char, column: usize) -> usize {
     }
 }
 
-/// `ranges` (byte offsets in `text`) as display columns; a match reaching
-/// past where the line is cut is left out.
+/// `ranges` (byte offsets in `text`) as display columns.
 fn shown_columns(text: &str, ranges: &[(usize, usize)]) -> Vec<(u32, u32)> {
     if ranges.is_empty() {
         return Vec::new();
+    }
+    if text.is_ascii() && !text.contains('\t') {
+        return ranges
+            .iter()
+            .map(|&(start, end)| (to_u32(start), to_u32(end)))
+            .collect();
     }
     let mut out = Vec::with_capacity(ranges.len());
     let mut chars = text.char_indices().peekable();
@@ -433,14 +408,9 @@ fn shown_columns(text: &str, ranges: &[(usize, usize)]) -> Vec<(u32, u32)> {
             column += char_width(ch, column);
         }
         let first = column;
-        let mut last_start = column;
         while chars.peek().is_some_and(|&(i, _)| i < end) {
             let (_, ch) = chars.next().unwrap_or((0, ' '));
-            last_start = column;
             column += char_width(ch, column);
-        }
-        if last_start >= MAX_DISPLAY_CHARS {
-            break;
         }
         out.push((to_u32(first), to_u32(column)));
     }
@@ -823,7 +793,7 @@ mod tests {
     }
 
     fn ranges(query: &FindQuery, line: &str) -> Vec<(u32, u32)> {
-        query.shown_ranges(line, &[])
+        query.line_ranges(line.as_bytes())
     }
 
     fn regex(pattern: &str) -> FindQuery {
@@ -879,27 +849,24 @@ mod tests {
     }
 
     #[test]
-    fn a_row_gives_its_tabs_back() {
-        let raw = b"a\tb  \tc";
-        let shown = crate::diff::display_text(raw);
-        let tabs = tab_columns(raw);
-        assert_eq!(tabs, [1, 7]);
-        for q in [query("\t"), query("b  "), regex(r"\t\w"), query("  ")] {
-            assert_eq!(q.shown_ranges(&shown, &tabs), q.line_ranges(raw));
-        }
-    }
-
-    #[test]
-    fn a_long_line_is_searched_as_far_as_it_shows() {
-        let mut line = "a".repeat(crate::diff::MAX_DISPLAY_CHARS + 10);
-        line.push('z');
-        assert!(query("z").line_ranges(line.as_bytes()).is_empty());
+    fn a_long_line_is_searched_to_its_end() {
+        let line = format!("{}\tZé", "a".repeat(4000));
+        assert_eq!(query("z").line_ranges(line.as_bytes()), [(4004, 4005)]);
+        assert_eq!(query("a").line_ranges(line.as_bytes()).len(), 4000);
+        assert_eq!(regex("a+\\tz").line_ranges(line.as_bytes()), [(0, 4005)]);
+        // ASCII alone takes the short way: the same matches.
+        let ascii = format!("{}\tz Az", "a".repeat(4000));
         assert_eq!(
-            query("a").line_ranges(line.as_bytes()).len(),
-            crate::diff::MAX_DISPLAY_CHARS
+            query("z").line_ranges(ascii.as_bytes()),
+            [(4004, 4005), (4007, 4008)]
         );
-        // A match running past the cut is left out.
-        assert!(regex("a+z").line_ranges(line.as_bytes()).is_empty());
+        let word = FindQuery::new("az", false, true).unwrap();
+        assert_eq!(word.line_ranges(ascii.as_bytes()), [(4006, 4008)]);
+        assert!(query("è").line_ranges(ascii.as_bytes()).is_empty());
+        let replaced = query("az")
+            .replace_in(&ascii, "x", Some((4006, 4008)))
+            .unwrap();
+        assert!(replaced.text.ends_with("\tz x"));
     }
 
     #[test]
@@ -982,6 +949,24 @@ index 1111111..2222222 100644
         let sides: Vec<u8> = split.matches.iter().map(|m| m.side).collect();
         // The removed l5 is the only match on the left.
         assert_eq!(sides.iter().filter(|s| **s == 0).count(), 2);
+    }
+
+    #[test]
+    fn a_long_lines_end_is_found_in_a_diff_and_in_a_blame() {
+        let pad = "a".repeat(9000);
+        let diff = format!(
+            "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-{pad} zeb\n+{pad}\tzebra\n"
+        );
+        let diff = parse_diff(diff.as_bytes()).unwrap();
+        for split in [false, true] {
+            let found = FindResults::in_diff(&diff, None, split, &query("ZEB"));
+            let at: Vec<(u32, u32)> = found.matches.iter().map(|m| (m.start, m.end)).collect();
+            assert_eq!(at, [(9001, 9004), (9004, 9007)], "split: {split}");
+        }
+        let line = format!("{pad}\tzebra");
+        let blame = FindResults::in_lines(1, |_| line.as_bytes(), &query("zebra"));
+        let at = blame.get(0).unwrap();
+        assert_eq!((blame.len(), at.start, at.end), (1, 9004, 9009));
     }
 
     #[test]

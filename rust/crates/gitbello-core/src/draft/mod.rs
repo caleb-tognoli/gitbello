@@ -319,6 +319,9 @@ fn detect_indent(lines: &[Line]) -> String {
 /// Byte index in `line` of display column `column` (tabs expanded); a
 /// column inside a tab lands after it.
 fn byte_at(line: &str, column: usize) -> usize {
+    if is_plain(line) {
+        return column.min(line.len());
+    }
     let mut shown = 0;
     for (index, ch) in line.char_indices() {
         if shown >= column {
@@ -327,6 +330,12 @@ fn byte_at(line: &str, column: usize) -> usize {
         shown += char_width(ch, shown);
     }
     line.len()
+}
+
+/// Whether every byte of `line` is a column: a minified line of megabytes is
+/// placed without walking it.
+fn is_plain(line: &str) -> bool {
+    line.is_ascii() && !line.as_bytes().contains(&b'\t')
 }
 
 fn char_width(ch: char, shown: usize) -> usize {
@@ -338,11 +347,39 @@ fn char_width(ch: char, shown: usize) -> usize {
 }
 
 fn display_width(line: &str) -> usize {
+    if is_plain(line) {
+        return line.len();
+    }
     let mut shown = 0;
     for ch in line.chars() {
         shown += char_width(ch, shown);
     }
     shown
+}
+
+/// Bytes from the start of `text` to after its first character, or past the
+/// blanks and the run of one [`class`] it starts with (`word`).
+fn step_right(text: &str, word: bool) -> Option<usize> {
+    let first = text.chars().next()?;
+    if !word {
+        return Some(first.len_utf8());
+    }
+    let run = text.trim_start_matches(|c| class(c) == 0);
+    let kind = run.chars().next().map(class);
+    let rest = run.trim_start_matches(|c| Some(class(c)) == kind);
+    Some(text.len() - rest.len())
+}
+
+/// [`step_right`] from the end of `text` leftwards.
+fn step_left(text: &str, word: bool) -> Option<usize> {
+    let last = text.chars().next_back()?;
+    if !word {
+        return Some(last.len_utf8());
+    }
+    let run = text.trim_end_matches(|c| class(c) == 0);
+    let kind = run.chars().next_back().map(class);
+    let rest = run.trim_end_matches(|c| Some(class(c)) == kind);
+    Some(text.len() - rest.len())
 }
 
 /// A character's class for word moves: space, word or punctuation.
@@ -441,6 +478,51 @@ impl Draft {
     /// The display width of `line`.
     pub fn line_width(&self, line: usize) -> usize {
         display_width(self.line_text(line))
+    }
+
+    /// The caret position nearest display column `column` of `line`: inside a
+    /// tab, the nearer of its two ends (the left one on a tie).
+    pub fn nearest(&self, line: usize, column: usize) -> usize {
+        let after = self.snap(line, column);
+        if after <= column {
+            return after;
+        }
+        let before = self.char_start(line, after);
+        if after - column < column - before {
+            after
+        } else {
+            before
+        }
+    }
+
+    /// The column where the character ending at display column `end` starts.
+    fn char_start(&self, line: usize, end: usize) -> usize {
+        let text = self.line_text(line);
+        let at = byte_at(text, end);
+        match text[..at].chars().next_back() {
+            Some(ch) => display_width(&text[..at - ch.len_utf8()]),
+            None => 0,
+        }
+    }
+
+    /// Where the caret at `column` of `line` goes one character (or `word`,
+    /// one word) right (`forward`) or left; `None` at the line's end or start.
+    pub fn step(&self, line: usize, column: usize, forward: bool, word: bool) -> Option<usize> {
+        let text = self.line_text(line);
+        let at = byte_at(text, column);
+        let to = if forward {
+            step_right(&text[at..], word)? + at
+        } else {
+            at - step_left(&text[..at], word)?
+        };
+        Some(display_width(&text[..to]))
+    }
+
+    /// The blanks `line` starts with, up to display column `column`.
+    pub fn indent_before(&self, line: usize, column: usize) -> &str {
+        let text = self.line_text(line);
+        let blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
+        &text[..byte_at(text, column).min(blanks)]
     }
 
     /// The bytes to write: each line with its own ending, the BOM kept.
@@ -1233,6 +1315,32 @@ mod tests {
         // A fixed origin far enough back for any offset.
         static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         *ORIGIN.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn the_caret_steps_and_snaps_by_shown_columns() {
+        // `a`, a tab to column 4, `è1 ` and `+=b`; then a line without tabs.
+        let d = draft("a\t\u{e8}1 +=b\nfoo  bar_1 x");
+        // Inside the tab (columns 1 to 4): the nearer end, left on a tie.
+        let near: Vec<usize> = (0..6).map(|c| d.nearest(0, c)).collect();
+        assert_eq!(near, [0, 1, 1, 4, 4, 5]);
+        assert_eq!((d.nearest(0, 99), d.nearest(1, 99)), (10, 12));
+        assert_eq!(d.step(0, 1, true, false), Some(4));
+        assert_eq!(d.step(0, 4, false, false), Some(1));
+        assert_eq!(d.step(0, 4, true, false), Some(5));
+        assert_eq!(d.step(0, 10, true, false), None);
+        assert_eq!(d.step(0, 0, false, true), None);
+        // By words: blanks, then a run of one class.
+        assert_eq!(d.step(0, 1, true, true), Some(6));
+        assert_eq!(d.step(0, 6, true, true), Some(9));
+        assert_eq!(d.step(0, 10, false, true), Some(9));
+        assert_eq!(d.step(1, 5, false, true), Some(0));
+        assert_eq!(d.step(1, 3, true, true), Some(10));
+        assert_eq!(d.step(1, 10, true, true), Some(12));
+        let indented = draft("\t  x");
+        assert_eq!(indented.indent_before(0, 99), "\t  ");
+        assert_eq!(indented.indent_before(0, 4), "\t");
+        assert_eq!(indented.indent_before(0, 0), "");
     }
 
     #[test]

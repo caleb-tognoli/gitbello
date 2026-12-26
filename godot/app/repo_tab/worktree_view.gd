@@ -1110,8 +1110,8 @@ func selected_line_text() -> String:
 		return ""
 	if not diff.has_selection():
 		return diff.word_at_caret()
-	var text: String = diff.selected_text()
-	return text if not text.contains("\n") and not text.strip_edges().is_empty() else ""
+	var text: String = DiffFind.selection_to_find(diff)
+	return text if not text.strip_edges().is_empty() else ""
 
 
 # --- File history ---------------------------------------------------

@@ -1639,10 +1639,12 @@ fn preview(
 }
 
 /// `ranges` (character offsets in `text`) as columns of
-/// [`crate::diff::display_text`]`(text)`: tabs expanded, the text cut at
-/// [`crate::diff::MAX_DISPLAY_CHARS`].
+/// [`crate::diff::display_text`]`(text)`: tabs expanded.
 pub fn display_ranges(text: &str, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    use crate::diff::{MAX_DISPLAY_CHARS, TAB_WIDTH};
+    use crate::diff::TAB_WIDTH;
+    if ranges.is_empty() {
+        return Vec::new();
+    }
     let text = text.strip_suffix('\r').unwrap_or(text);
     // Ranges count from after a byte order mark, as `read_marked` reads.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -1650,9 +1652,6 @@ pub fn display_ranges(text: &str, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut columns: Vec<u32> = Vec::new();
     let mut column = 0usize;
     for ch in text.chars() {
-        if column >= MAX_DISPLAY_CHARS {
-            break;
-        }
         columns.push(u32::try_from(column).unwrap_or(u32::MAX));
         column += if ch == '\t' {
             TAB_WIDTH - column % TAB_WIDTH

@@ -346,8 +346,8 @@ func _build_blame() -> void:
 	_blame_split.set_area(_blame_area)
 	_blame_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_blame_area.add_child(_blame_view)
-	_blame_view.source = func(start: int, count: int) -> Array:
-		return session.blame_lines(start, count) if session != null else []
+	_blame_view.source = func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.blame_lines(start, count, columns) if session != null else []
 	_blame_view.set_minimap_sources(
 		func(_side_by_side: bool, first: int, rows: int, columns: int, row_px: int, char_px: int,
 				palette: PackedColorArray) -> PackedByteArray:

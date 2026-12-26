@@ -3,7 +3,7 @@ extends VirtualList
 ## A file diff drawn in a monospace font, unified or side by side, with
 ## syntax colors and the changed words of paired lines highlighted.
 ##
-## Unified rows come from `source.call(start, count)`: lines like
+## Unified rows come from `source.call(start, count, columns)`: lines like
 ## `{index, kind, old, new, text, no_newline, hl, syntax}` (kind 0 = hunk
 ## header, 1 = context, 2 = added, 3 = removed; `hl` = changed `[start, end)`;
 ## `syntax` = `start, end, token` triples; `marks` = search matches as
@@ -13,8 +13,15 @@ extends VirtualList
 ## outside the hunks; kind 5 = a marker row, `marker` `no_newline`,
 ## `line_endings` with `from`, `to` and `lines`, `bom` with `change` or
 ## `encoding` with `from` and `to`). Side-by-side rows come from
-## `split_source.call(start, count)` as `{left, right}` lines (or {}).
-## Only a window around the visible rows is fetched.
+## `split_source.call(start, count, columns)` as `{left, right}` lines (or
+## {}). Only a window around the visible rows is fetched.
+##
+## A line too long to go whole gives its `width` in columns, and `text` holds
+## the part in `columns` (a `Vector2i`: from, up to), which starts at column
+## `at`; `syntax` and `found` hold what touches that part. Every column counts
+## from the line's start. The rows are read with the columns on screen and a
+## margin, and again once a sideways scroll leaves them; what needs other
+## columns (copying, words) reads them with `text_range`.
 ##
 ## The text is selected like plain text: drag, double-click a word (drag on
 ## by words), triple-click a line (drag on by lines), Shift+click to extend,
@@ -59,6 +66,10 @@ signal lines_shown(keep: bool)
 
 const DIFF_THEME_TYPE: StringName = &"DiffView"
 const FETCH_MARGIN: int = 128
+## Columns read on each side of those on screen (of lines too long to go whole).
+const COLUMN_MARGIN: int = 1000
+## How far a name reaches from the column it is looked up at.
+const NAME_REACH: int = 1000
 const KIND_HUNK: int = 0
 const KIND_CONTEXT: int = 1
 const KIND_ADDED: int = 2
@@ -140,11 +151,14 @@ var side_names: PackedStringArray = PackedStringArray(["ours", "theirs"]):
 	set(value):
 		side_names = value
 		queue_redraw()
+		_update_h_range()
 ## Conflict blocks in the file shown, for the headers ("Conflict 1 of 2").
 var block_count: int = 0:
 	set(value):
-		block_count = value
-		queue_redraw()
+		if value != block_count:
+			block_count = value
+			queue_redraw()
+			_update_h_range()
 ## Number columns of the unified layout: the old and the new line's, or one
 ## for a file shown as it is (blame).
 var number_columns: int = 2
@@ -668,7 +682,13 @@ func line(row: int) -> Dictionary:
 
 
 func line_text(row: int) -> String:
-	return String(line(row).get("text", ""))
+	var side: int = 1 if side_by_side and not _side_line(row, 1).is_empty() else 0
+	return text_range(row, side, 0, _line_width(line(row)))
+
+
+## Columns `from` up to `to` of the text `row` shows on `side`.
+func text_range(row: int, side: int, from: int, to: int) -> String:
+	return _part_text(_line_part(row, side, from, to), from, to)
 
 
 ## Line indices of the rows the selection touches (or the cursor's row),
@@ -719,10 +739,9 @@ func selected_text() -> String:
 		var data: Dictionary = _side_line(row, _sel_side)
 		if data.is_empty() or int(data.get("kind", KIND_HUNK)) in [KIND_HUNK, KIND_MARKER]:
 			continue
-		var text: String = String(data.get("text", ""))
 		var from: int = ends[0].y if row == ends[0].x else 0
-		var to: int = ends[1].y if row == ends[1].x else text.length()
-		parts.append(text.substr(from, maxi(0, to - from)))
+		var to: int = ends[1].y if row == ends[1].x else _line_width(data)
+		parts.append(text_range(row, _sel_side, from, to))
 	return "\n".join(parts)
 
 
@@ -912,8 +931,9 @@ func caret_blinks() -> bool:
 func word_at_caret() -> String:
 	if has_selection() or not caret_shown():
 		return ""
-	var text: String = String(_side_line(_sel_to.x, _sel_side).get("text", ""))
-	var column: int = mini(_sel_to.y, text.length())
+	var from: int = maxi(0, _sel_to.y - NAME_REACH)
+	var text: String = text_range(_sel_to.x, _sel_side, from, _sel_to.y + NAME_REACH)
+	var column: int = mini(_sel_to.y - from, text.length())
 	var start: int = column
 	while start > 0 and _char_class(text[start - 1]) == 0:
 		start -= 1
@@ -929,15 +949,18 @@ func word_at_caret() -> String:
 func name_at(row: int, side: int, column: int) -> Dictionary:
 	if not follows_names or column < 0 or column >= _line_length(row, side):
 		return {}
-	var data: Dictionary = _side_line(row, side)
+	var data: Dictionary = _line_part(row, side, maxi(0, column - NAME_REACH), column + NAME_REACH)
+	# Columns of the line, `at` before those of `text`.
+	var at: int = int(data.get("at", 0))
 	var text: String = String(data["text"])
-	if _char_class(text[column]) != 0:
+	var past: int = at + text.length()
+	if _char_class(text[column - at]) != 0:
 		return {}
 	var start: int = column
-	while start > 0 and _char_class(text[start - 1]) == 0:
+	while start > at and _char_class(text[start - at - 1]) == 0:
 		start -= 1
 	var end: int = column + 1
-	while end < text.length() and _char_class(text[end]) == 0:
+	while end < past and _char_class(text[end - at]) == 0:
 		end += 1
 	var syntax: PackedInt32Array = data.get("syntax", PackedInt32Array())
 	for i: int in range(0, syntax.size() - 2, 3):
@@ -946,21 +969,24 @@ func name_at(row: int, side: int, column: int) -> Dictionary:
 		if _nameless_kinds().has(syntax[i + 2]):
 			return {}
 		# PowerShell's `Get-Item` is one word of its syntax.
-		var token: String = text.substr(syntax[i], syntax[i + 1] - syntax[i])
+		var token: String = text.substr(syntax[i] - at, syntax[i + 1] - syntax[i]) \
+				if syntax[i] >= at and syntax[i + 1] <= past else ""
 		if token.contains("-") and token.replace("-", "_").is_valid_ascii_identifier():
 			start = syntax[i]
 			end = syntax[i + 1]
 		break
-	if text[start].is_valid_int():
+	if text[start - at].is_valid_int():
 		return {}
-	return {"row": row, "side": side, "start": start, "end": end, "name": text.substr(start, end - start)}
+	return {"row": row, "side": side, "start": start, "end": end, "name": text.substr(start - at, end - start)}
 
 
 ## Puts the caret, drawn, at the start of the name `word` in `row`; false
 ## when the row has none.
 func put_caret_on(row: int, word: String) -> bool:
-	var text: String = String(side_line(row, 0).get("text", ""))
-	var at: int = text.find(word) if not word.is_empty() else -1
+	if word.is_empty():
+		return false
+	var text: String = text_range(row, 0, 0, _line_width(side_line(row, 0)))
+	var at: int = text.find(word)
 	while at >= 0:
 		if String(name_at(row, 0, at).get("name", "")) == word:
 			set_text_selection(Vector2i(row, at), Vector2i(row, at), false)
@@ -1186,7 +1212,57 @@ func _line_length(row: int, side: int) -> int:
 	var data: Dictionary = _side_line(row, side)
 	if data.is_empty() or int(data.get("kind", KIND_HUNK)) in [KIND_HUNK, KIND_MARKER]:
 		return 0
-	return String(data.get("text", "")).length()
+	return _line_width(data)
+
+
+## The columns of a line's whole text.
+static func _line_width(data: Dictionary) -> int:
+	return int(data["width"]) if data.has("width") else String(data.get("text", "")).length()
+
+
+## Whether `data`'s text holds columns `from` up to `to` of its line.
+static func _holds(data: Dictionary, from: int, to: int) -> bool:
+	if not data.has("width"):
+		return true
+	var at: int = int(data["at"])
+	return at <= maxi(from, 0) and at + String(data["text"]).length() >= mini(to, int(data["width"]))
+
+
+## Columns `from` up to `to` of a line whose text holds them.
+static func _part_text(data: Dictionary, from: int, to: int) -> String:
+	return String(data.get("text", "")).substr(from - int(data.get("at", 0)), maxi(0, to - from))
+
+
+## The line `row` shows on `side`, its text holding columns `from` up to
+## `to`: as fetched, or read again for them.
+func _line_part(row: int, side: int, from: int, to: int) -> Dictionary:
+	var data: Dictionary = _side_line(row, side)
+	if _holds(data, from, to):
+		return data
+	var rows: Array = (split_source if side_by_side else source).call(row, 1, Vector2i(from, to))
+	if rows.is_empty():
+		return data
+	var read: Dictionary = rows[0]
+	return read.get("right" if side == 1 else "left", {}) if side_by_side else read
+
+
+## Where the run of characters of class `kind` (`_char_class`) going right
+## (`forward`) or left from `column` of `row`'s text on `side` ends.
+func _run_end(row: int, side: int, column: int, kind: int, forward: bool) -> int:
+	var length: int = _line_length(row, side)
+	var step: int = 64
+	while true:
+		var from: int = column if forward else maxi(0, column - step)
+		var chunk: String = text_range(row, side, from, mini(length, column + step) if forward else column)
+		var count: int = chunk.length()
+		for i: int in count:
+			if _char_class(chunk[i if forward else count - 1 - i]) != kind:
+				return column + (i if forward else -i)
+		column += count if forward else -count
+		if count < step:
+			break
+		step = mini(step * 8, 1 << 16)
+	return column
 
 
 ## Selects rows `from` to `to` whole (in that direction: the caret ends on
@@ -1226,19 +1302,15 @@ func _reset_selection() -> void:
 ## `[start, end]` of the word (or run of spaces, or single other character)
 ## at `at`; both at `at` on an empty line.
 func _word_at(at: Vector2i) -> Array[Vector2i]:
-	var text: String = String(_side_line(at.x, _sel_side).get("text", ""))
-	if _line_length(at.x, _sel_side) == 0:
+	var length: int = _line_length(at.x, _sel_side)
+	if length == 0:
 		return [Vector2i(at.x, 0), Vector2i(at.x, 0)]
-	var column: int = clampi(at.y, 0, text.length() - 1)
-	var kind: int = _char_class(text[column])
-	var start: int = column
-	var end: int = column + 1
-	if kind != 2:
-		while start > 0 and _char_class(text[start - 1]) == kind:
-			start -= 1
-		while end < text.length() and _char_class(text[end]) == kind:
-			end += 1
-	return [Vector2i(at.x, start), Vector2i(at.x, end)]
+	var column: int = clampi(at.y, 0, length - 1)
+	var kind: int = _char_class(text_range(at.x, _sel_side, column, column + 1))
+	if kind == 2:
+		return [Vector2i(at.x, column), Vector2i(at.x, column + 1)]
+	return [Vector2i(at.x, _run_end(at.x, _sel_side, column, kind, false)),
+			Vector2i(at.x, _run_end(at.x, _sel_side, column, kind, true))]
 
 
 ## Selects from `from` to `to` (the caret).
@@ -1253,34 +1325,22 @@ func _select_span(from: Vector2i, to: Vector2i) -> void:
 ## The caret moved one character (or with `by_word`, one word) left or right
 ## of `at`, across line ends.
 func _step(at: Vector2i, forward: bool, by_word: bool) -> Vector2i:
-	var text: String = String(_side_line(at.x, _sel_side).get("text", ""))
 	var length: int = _line_length(at.x, _sel_side)
 	var column: int = mini(at.y, length)
-	if forward:
-		if column >= length:
-			return Vector2i(at.x + 1, 0) if at.x + 1 < row_count() else at
-		if not by_word:
-			return Vector2i(at.x, column + 1)
-		while column < length and _char_class(text[column]) == 1:
-			column += 1
-		var start_kind: int = _char_class(text[mini(column, length - 1)])
-		column += 1
-		while column < length and _char_class(text[column]) == start_kind and start_kind != 2:
-			column += 1
-		return Vector2i(at.x, column)
-	if column <= 0:
+	if forward and column >= length:
+		return Vector2i(at.x + 1, 0) if at.x + 1 < row_count() else at
+	if not forward and column <= 0:
 		return Vector2i(at.x - 1, _line_length(at.x - 1, _sel_side)) if at.x > 0 else at
+	var one: int = 1 if forward else -1
 	if not by_word:
-		return Vector2i(at.x, column - 1)
-	while column > 0 and _char_class(text[column - 1]) == 1:
-		column -= 1
-	if column == 0:
-		return Vector2i(at.x, 0)
-	var kind: int = _char_class(text[column - 1])
-	column -= 1
-	while column > 0 and _char_class(text[column - 1]) == kind and kind != 2:
-		column -= 1
-	return Vector2i(at.x, column)
+		return Vector2i(at.x, column + one)
+	column = _run_end(at.x, _sel_side, column, 1, forward)
+	if column == (length if forward else 0):
+		return Vector2i(at.x, column)
+	var kind: int = _char_class(text_range(at.x, _sel_side, mini(column, column + one), maxi(column, column + one)))
+	if kind == 2:
+		return Vector2i(at.x, column + one)
+	return Vector2i(at.x, _run_end(at.x, _sel_side, column, kind, forward))
 
 
 ## 0 = word character, 1 = space, 2 = anything else.
@@ -1574,22 +1634,36 @@ func _prepare_rows(first: int, count: int) -> void:
 			_cache.clear()
 			_fetch(start, first + count + FETCH_MARGIN - start)
 			return
+	# Scrolled sideways past what the rows on screen hold.
+	var shown: Vector2i = _shown_columns()
+	for index: int in range(first, first + count):
+		var data: Dictionary = _cache[index]
+		var held: bool = _holds(data["left"], shown.x, shown.y) and _holds(data["right"], shown.x, shown.y) \
+				if side_by_side else _holds(data, shown.x, shown.y)
+		if not held:
+			_fetch(first, count)
+			return
+
+
+## The columns on screen: the first one, and past the last one.
+func _shown_columns() -> Vector2i:
+	if _char_width <= 0.0:
+		return Vector2i(0, 0)
+	var first: int = int(_h_scroll.value / _char_width)
+	return Vector2i(first, first + ceili(size.x / _char_width) + 1)
 
 
 func _fetch(start: int, count: int) -> void:
 	var fetch: Callable = split_source if side_by_side else source
 	if not fetch.is_valid():
 		return
-	var rows: Array = fetch.call(start, count)
+	var shown: Vector2i = _shown_columns()
+	var rows: Array = fetch.call(start, count, Vector2i(maxi(0, shown.x - COLUMN_MARGIN), shown.y + COLUMN_MARGIN))
 	var grew: bool = false
 	for i: int in rows.size():
 		var data: Dictionary = rows[i]
 		_cache[start + i] = data
-		var length: int = 0
-		if side_by_side:
-			length = maxi(String(data["left"].get("text", "")).length(), String(data["right"].get("text", "")).length())
-		else:
-			length = String(data.get("text", "")).length()
+		var length: int = maxi(_line_width(data["left"]), _line_width(data["right"])) if side_by_side else _line_width(data)
 		if length * _char_width > _widest:
 			_widest = length * _char_width
 			grew = true
@@ -1870,9 +1944,12 @@ func _draw_block_header(data: Dictionary, row: int, rect: Rect2) -> void:
 func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, rect: Rect2, baseline: float,
 		bg: Color) -> void:
 	var text: String = String(data["text"])
-	var length: int = text.length()
+	# Columns count from the line's start; `text` starts at column `at`.
+	var at: int = int(data.get("at", 0))
+	var length: int = _line_width(data)
 	var skip: int = int(_h_scroll.value / _char_width) if _char_width > 0.0 and kind != KIND_HUNK else 0
 	var right: float = rect.end.x
+	var last: int = skip + ceili(maxf(0.0, right - left) / maxf(_char_width, 1.0))
 	var column_x: Callable = func(column: int) -> float: return left + (column - skip) * _char_width
 	# Tinted columns under the text: `[start, end, colour]`, never overlapping
 	# (the changed words, or the search matches of `marks`).
@@ -1883,14 +1960,18 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 		tints.append([hl[0], hl[1], _colors[&"moved_hl_bg" if data.has("moved") else hl_bg]])
 	var marks: PackedInt32Array = data.get("marks", PackedInt32Array())
 	var mark_bg: Color = _colors[&"match_current_bg"] if bool(data.get("current", false)) else _colors[&"match_bg"]
-	for i: int in range(0, marks.size() - 1, 2):
+	for i: int in range(_first_range(marks, skip), marks.size() - 1, 2):
+		if marks[i] > last:
+			break
 		if marks[i + 1] > marks[i]:
 			tints.append([marks[i], marks[i + 1], mark_bg])
 	# The find bar's matches go over the changed words: first, so the text
 	# on them takes their colours.
 	var found: PackedInt32Array = data.get("found", PackedInt32Array())
 	var found_tints: Array[Array] = []
-	for i: int in range(0, found.size() - 1, 2):
+	for i: int in range(_first_range(found, skip), found.size() - 1, 2):
+		if found[i] > last:
+			break
 		if found[i + 1] > found[i]:
 			var current: bool = row == find_current.x and side == find_current.y and found[i] == find_current.z
 			found_tints.append([found[i], found[i + 1],
@@ -1918,7 +1999,7 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	# look theirs up.
 	var row_table: PackedColorArray = _table(under)
 	var past_right: bool = false
-	for segment: Array in _segments(length, data.get("syntax", PackedInt32Array()), base):
+	for segment: Array in _segments(at, at + text.length(), data.get("syntax", PackedInt32Array()), base):
 		var start: int = maxi(int(segment[0]), skip)
 		var end: int = int(segment[1])
 		while start < end:
@@ -1945,7 +2026,7 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 						piece_bg = piece_bg.blend(_colors[&"selection_bg"])
 					table = _table(piece_bg)
 			var chars: int = mini(stop - start, int((right - x) / _char_width) + 1)
-			draw_string(_font, Vector2(x, baseline), text.substr(start, chars), HORIZONTAL_ALIGNMENT_LEFT, -1,
+			draw_string(_font, Vector2(x, baseline), text.substr(start - at, chars), HORIZONTAL_ALIGNMENT_LEFT, -1,
 					_font_size, table[int(segment[2])])
 			start = stop
 		if past_right:
@@ -1961,11 +2042,17 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 			_caret_box = Rect2(caret, rect.position.y + 2.0, 1.0, rect.size.y - 4.0)
 
 
-## `[start, end, index]` runs covering `length` characters: syntax tokens by
-## their kind's index in a `_table`, the gaps and plain kinds by `base`.
-func _segments(length: int, syntax: PackedInt32Array, base: int) -> Array:
+## The first of the `[start, end)` pairs in `ranges` that ends at column
+## `column` or after it.
+static func _first_range(ranges: PackedInt32Array, column: int) -> int:
+	var i: int = ranges.bsearch(column)
+	return i - i % 2
+
+
+## `[start, end, index]` runs covering columns `at` to `length`: syntax tokens
+## by their kind's index in a `_table`, the gaps and plain kinds by `base`.
+func _segments(at: int, length: int, syntax: PackedInt32Array, base: int) -> Array:
 	var out: Array = []
-	var at: int = 0
 	for i: int in range(0, syntax.size() - 2, 3):
 		var start: int = clampi(syntax[i], at, length)
 		var end: int = clampi(syntax[i + 1], start, length)
@@ -2235,16 +2322,24 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 ## The name of a conflict side (`ours`, `theirs`, `base`) at the right of
 ## `rect`, on its first line, over a pill of the line's background `bg`.
 func _draw_side_tag(conflict_side: String, rect: Rect2, bg: Color) -> void:
-	var text: String = "base"
-	if conflict_side != "base":
-		text = side_names[0 if conflict_side == "ours" else 1] if side_names.size() == 2 else conflict_side
+	var text: String = _side_tag(conflict_side)
 	var tag_size: int = _ui_font_size - 2
-	var width: float = _ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, tag_size).x + _padding
+	var width: float = _tag_width(text)
 	var pill: Rect2 = Rect2(rect.end.x - width - _padding * 0.5, rect.position.y + 2.0, width, rect.size.y - 4.0)
 	draw_rect(pill.grow_individual(_padding * 0.5, 2.0, _padding * 0.5, 2.0), bg if bg.a > 0.0 else _colors[&"empty_bg"])
 	var baseline: float = pill.position.y + (pill.size.y + _ui_font.get_ascent(tag_size) - _ui_font.get_descent(tag_size)) / 2.0
 	draw_string(_ui_font, Vector2(pill.position.x + _padding * 0.5, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, tag_size,
 			_colors[StringName(conflict_side + "_mark")])
+
+
+func _side_tag(conflict_side: String) -> String:
+	if conflict_side == "base" or side_names.size() != 2:
+		return conflict_side
+	return side_names[0 if conflict_side == "ours" else 1]
+
+
+func _tag_width(text: String) -> float:
+	return _ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, _ui_font_size - 2).x + _padding
 
 
 ## A block button's tooltip: what it keeps and its shortcut.
@@ -2356,6 +2451,9 @@ func _update_h_range() -> void:
 	var columns: int = 1 if side_by_side else number_columns
 	var text_width: float = (content_width() - _lead_width()) / (2.0 if side_by_side else 1.0) - _gutter_width(columns)
 	var total: float = _widest + _char_width * 4.0
+	if block_count > 0 and not side_by_side and _ui_font != null:
+		# A line's end scrolls clear of the side's tag at the right edge.
+		total += maxf(_tag_width(_side_tag("ours")), _tag_width(_side_tag("theirs"))) + _padding
 	_h_scroll.max_value = total
 	_h_scroll.page = maxf(0.0, text_width)
 	var shown: bool = total > text_width and row_count() > 0

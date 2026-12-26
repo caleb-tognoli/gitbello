@@ -164,8 +164,8 @@ func _build_field() -> void:
 
 
 func _wire_panel() -> void:
-	_panel.set_source(func(start: int, count: int) -> Array:
-		return session.slot_diff_lines(SLOT, start, count) if session != null else [])
+	_panel.set_source(func(start: int, count: int, columns: Vector2i) -> Array:
+		return session.slot_diff_lines(SLOT, start, count, columns) if session != null else [])
 	_panel.set_image_source(func(side: String) -> Dictionary:
 		return session.image_side(SLOT, side) if session != null else {})
 	_panel.set_markdown_source(func(start: int, count: int) -> Array:
