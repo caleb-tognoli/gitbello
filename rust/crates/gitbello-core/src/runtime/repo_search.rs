@@ -22,6 +22,7 @@ use std::sync::RwLockReadGuard;
 
 use super::*;
 use crate::changes::{change_code, is_conflicted};
+use crate::diff::minimap::StripMap;
 use crate::draft::Draft;
 use crate::files_view::version::Version;
 use crate::search::{
@@ -63,6 +64,8 @@ pub struct SearchPreview {
     /// once read, so the text shown never blanks.
     next: Option<(Option<String>, PreviewLoader)>,
     reported: u64,
+    /// The find bar's matches, cleared when the text shown changes.
+    found: FoundCache,
 }
 
 impl SearchPreview {
@@ -90,6 +93,24 @@ impl SearchPreview {
     /// The text. Keep the guard short-lived.
     pub fn text(&self) -> RwLockReadGuard<'_, PreviewText> {
         self.loader.text()
+    }
+
+    pub(super) fn found(&self) -> &FoundCache {
+        &self.found
+    }
+
+    /// Tells apart the texts [`Self::found`] is kept for between clears: the
+    /// file as read (still coming in), and the draft's.
+    pub(super) fn found_stamp(&self, draft: Option<&Draft>) -> u64 {
+        self.loader.version() * 2 + u64::from(draft.is_some())
+    }
+
+    /// How many lines show: `draft`'s while the file is typed in. An empty
+    /// file that can be typed in has line 1.
+    fn line_count(&self, draft: Option<&Draft>, editable: bool) -> usize {
+        let lines = draft.map_or_else(|| self.text().line_count(), Draft::line_count);
+        let empty = editable && self.load() == PreviewLoad::Text;
+        lines.max(usize::from(empty))
     }
 }
 
@@ -405,6 +426,49 @@ impl RepoState {
     pub fn search_draft(&self) -> Option<(&Path, &Draft)> {
         let view = self.drafts.view(DiffSlot::Search)?;
         Some((&view.path, self.drafts.text_of(&view.path)?))
+    }
+
+    /// The file previewed, with the draft whose lines it shows once the file
+    /// is typed in.
+    pub fn search_preview(&self) -> Option<(&SearchPreview, Option<&Draft>)> {
+        let preview = self.repo_search.as_ref()?.preview()?;
+        let draft = self
+            .search_draft()
+            .filter(|(path, _)| *path == preview.path())
+            .map(|(_, draft)| draft);
+        Some((preview, draft))
+    }
+
+    /// How many lines the preview shows.
+    pub fn search_preview_lines(&self) -> usize {
+        self.search_preview().map_or(0, |(preview, draft)| {
+            preview.line_count(draft, self.search_editable())
+        })
+    }
+
+    /// Where the search's matches are in the previewed file, for the strip
+    /// beside it: `buckets` equal slices of its lines, 1 where one holds a
+    /// match.
+    pub fn search_preview_marks(&self, buckets: usize) -> Vec<u8> {
+        let mut out = vec![0; buckets];
+        let strip = StripMap::of_lines(self.search_preview_lines());
+        let Some(search) = self.repo_search.as_ref() else {
+            return out;
+        };
+        let (Some(results), Some(preview)) = (search.results(), search.preview()) else {
+            return out;
+        };
+        let file = results
+            .file_index(preview.path())
+            .and_then(|i| results.file(i));
+        for at in file.map_or(0..0, |f| f.lines.clone()) {
+            let row = f64::from(results.lines()[at].number.saturating_sub(1));
+            let bucket = (strip.position(row + 0.5) * buckets as f64) as usize;
+            if let Some(slot) = out.get_mut(bucket) {
+                *slot = 1;
+            }
+        }
+        out
     }
 
     /// The file Search's draft edits, while it has unsaved edits.
@@ -750,6 +814,9 @@ impl Runtime {
                     if let Some((rev, next)) = preview.next.take() {
                         preview.rev = rev;
                         preview.loader = next;
+                        // Told even when both were read in as many steps.
+                        preview.reported = u64::MAX;
+                        preview.found.clear();
                     }
                 }
                 let version = preview.loader.version();
@@ -797,6 +864,7 @@ fn update_preview(scheduler: &JobScheduler, state: &mut RepoState) {
         loader,
         next: None,
         reported: u64::MAX,
+        found: FoundCache::default(),
     });
 }
 
@@ -998,6 +1066,9 @@ fn put_draft(state: &mut RepoState, path: &Path) -> bool {
 pub(super) fn search_draft_changed(scheduler: &JobScheduler, state: &mut RepoState) {
     if let Some(path) = state.search_draft().map(|(path, _)| path.to_path_buf()) {
         put_search_edits(state, &path);
+    }
+    if let Some(preview) = state.repo_search.as_ref().and_then(RepoSearch::preview) {
+        preview.found.clear();
     }
     let key = state.key.clone();
     let Some((path, draft)) = state.search_draft() else {

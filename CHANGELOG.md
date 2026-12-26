@@ -209,6 +209,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Files whose name only has the letters scattered through it no longer fill the top of the
   results: they are listed only when nothing else matches.
 
+### Find in Search's preview
+- **Ctrl+F** in Search's preview finds in the file shown, without touching the search: its
+  text, results and selected match stay. F3 steps through Find's matches while the bar is open.
+- A strip beside the preview's scroll bar marks where the search's matches are in the file,
+  or Find's while its bar is open. Click or drag it to go there.
+- Ctrl+F takes the word at the caret in every find bar when nothing is selected. Right after
+  closing the bar it opens with the last search again.
+
 ### Closes at once
 - On Windows the window goes away as soon as you close it; gitbello finishes in the background.
 - Quitting no longer waits for slow reads, such as connecting to an SSH host that does not
@@ -316,6 +324,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   instead of "No commits yet".
 - Filtering History by a branch or tag that doesn't exist says "No branch or tag x".
 - A History search that failed runs again by itself once git works.
+- Search's preview shows a file's new text as soon as it changes on disk. It could keep the
+  old text until you picked another match.
 - **Commit profiles…** shows Use as global, Remove and their Undo at once, without waiting for
   Home's repositories, and keeps what you were typing.
 - Shelves without any shelf is one empty page, with **Shelve…** when there are changes,

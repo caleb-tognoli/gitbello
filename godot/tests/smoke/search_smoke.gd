@@ -18,7 +18,8 @@ extends SmokeTest
 ## struck matches and their replacements, Enter, Undo, Replace all's toast,
 ## greyed in a commit), typing in the preview (the draft, the dots, a match
 ## in another file asking, Save file, the replacements' columns, a commit's
-## preview read-only). On CLI fixture `repo-21`
+## preview read-only), Find in file over the preview and the strip of matches
+## (`_check_preview_find`). On CLI fixture `repo-21`
 ## (README.md `# repo 21`, app.txt `local edit` over `v2`, untracked
 ## notes.txt); it edits app.txt, adds an ignored hidden.log and untracked
 ## rep.txt, typed.txt, other.txt and ctx.txt (deleted again) and saves Search's options (put back at the end).
@@ -468,6 +469,8 @@ func run() -> void:
 	await _settle(search)
 	expect(await wait_until(func() -> bool: return _row_of_path(list, "typed.txt", "line") >= 0), "typed.txt is listed")
 	session.repo_search_select(int(list.row_data(_row_of_path(list, "typed.txt", "line"))["line"]))
+	expect(await wait_until(func() -> bool: return _previewed(search, "typed.txt")), "and shown")
+	await _check_preview_find(search)
 	press("Ctrl+H")
 	search.replace_field().set_text("beta")
 	expect(await wait_until(func() -> bool:
@@ -478,6 +481,21 @@ func run() -> void:
 	expect_eq(preview.text_column(0, 5), ghost[1], "a caret at a match's end shows after its replacement")
 	expect_eq(preview.file_column(0, ghost[0] + 2), 5, "a click in a replacement lands at the match's end")
 	expect_eq(preview.text_column(0, 6), ghost[1] + 1, "the text after it moves past it")
+	# Find looks in the file's text, its match drawn past the replacements.
+	preview.grab_focus()
+	press("Ctrl+F")
+	await get_tree().process_frame
+	preview.find.field().set_text("one")
+	expect(await wait_until(func() -> bool: return preview.find.count_text() == "1/1"), "Find finds in a line with replacements")
+	var with_ghosts: Dictionary = preview.row_data(0)
+	var piece: PackedInt32Array = with_ghosts.get("found", PackedInt32Array())
+	expect(piece.size() == 2 and String(with_ghosts["text"]).substr(piece[0], piece[1] - piece[0]) == "one",
+			"and tints it where it is drawn: %s" % with_ghosts)
+	expect(preview.find_current.z == 12 and Array(with_ghosts["found_in"] as PackedInt32Array) == [12, 15],
+			"the current match by its place in the file")
+	preview.find.field().set_text("beta")
+	expect(await wait_until(func() -> bool: return preview.find.count_text() == "0/0"), "never in a replacement")
+	preview.find.close()
 	search.replace_field().cancelled.emit()
 	worktree.open_search("v2", {"oid": head, "subject": "Improve app"})
 	await _settle(search)
@@ -585,6 +603,67 @@ func _row_of_path(list: SearchResultsList, path: String, kind: String) -> int:
 		if String(data.get("path", "")) == path and String(data.get("kind", "")) == kind:
 			return row
 	return -1
+
+
+## Ctrl+F in the preview of typed.txt ("alpha alpha one"; other.txt, "alpha
+## two", is the search's other file).
+func _check_preview_find(search: SearchView) -> void:
+	var session: RepoSession = search.session
+	var list: SearchResultsList = search.results()
+	var preview: SearchPreview = search.preview()
+	var find: DiffFind = preview.find
+	var strip: MarkStrip = preview.match_strip()
+	expect(strip.visible and strip.overview().has(1), "the strip marks the search's matches")
+	expect(strip.current >= 0.0, "and the selected one")
+	list.grab_focus()
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect(not find.is_open() and search.field().text_box().has_focus(), "Ctrl+F in the results is the search field")
+	var before: Dictionary = search.info()
+	preview.grab_focus()
+	preview.set_text_selection(Vector2i(0, 13), Vector2i(0, 13), false)
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect(find.is_open() and find.field().text_box().has_focus(), "Ctrl+F in the preview opens the find bar")
+	expect_eq(find.field().text(), "one", "with the word at the caret")
+	expect(await wait_until(func() -> bool: return find.count_text() == "1/1"), "its match")
+	expect_eq(search.field().text(), "alpha", "the search's text stays")
+	expect_eq([search.info()["matches"], search.info()["selected"]], [before["matches"], before["selected"]],
+			"and its results")
+	expect(Actions.is_visible(&"diff.find_next") and not find.can_replace(), "F3 is Find's; Ctrl+H stays Search's")
+	# No match: F3 stays Find's, the results don't move.
+	find.field().set_text("nowhere")
+	expect(await wait_until(func() -> bool: return find.count_text() == "0/0"), "no match")
+	press("F3")
+	await get_tree().process_frame
+	expect_eq(int(search.info()["selected"]), int(before["selected"]), "F3 without a match leaves the results alone")
+	# Another result, the bar open: its matches, none current until F3.
+	for option: String in ["match_case", "whole_word", "regex"]:
+		find.field().set_option(option, false)
+	find.field().set_text("al")
+	expect(await wait_until(func() -> bool: return find.match_count() == 2), "two in typed.txt")
+	list.line_selected.emit(int(list.row_data(_row_of_path(list, "other.txt", "line"))["line"]))
+	expect(await wait_until(func() -> bool:
+		return _selected_path(session) == "other.txt" and find.is_open() and find.count_text() == "–/1"),
+			"other.txt is counted, none is current")
+	var selected: int = int(search.info()["selected"])
+	press("F3")
+	expect(await wait_until(func() -> bool: return find.count_text() == "1/1"), "F3 goes to the first from the result's line")
+	expect_eq(int(search.info()["selected"]), selected, "the selected result stays")
+	expect(strip.visible and strip.current >= 0.0, "the strip follows Find")
+	find.field().set_text("two")
+	expect(await wait_until(func() -> bool: return find.count_text() == "1/1"), "a word the search did not look for")
+	find.close()
+	expect(not (preview.row_data(0) as Dictionary).has("found"), "closed, its tints go")
+	list.line_selected.emit(int(list.row_data(_row_of_path(list, "typed.txt", "line"))["line"]))
+	expect(await wait_until(func() -> bool: return _previewed(search, "typed.txt")), "back on typed.txt")
+
+
+## Whether the preview shows the file at `path`, read.
+func _previewed(search: SearchView, path: String) -> bool:
+	var shown: Dictionary = search.session.repo_search_preview_info()
+	return String(shown.get("path", "")) == path and String(shown.get("state", "")) == "text" \
+			and search.preview().visible
 
 
 ## The path of the match or name the core has selected.

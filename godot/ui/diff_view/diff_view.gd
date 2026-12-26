@@ -769,7 +769,7 @@ func selected_text() -> String:
 			continue
 		var from: int = ends[0].y if row == ends[0].x else 0
 		var to: int = ends[1].y if row == ends[1].x else _line_width(data)
-		parts.append(text_range(row, _sel_side, from, to))
+		parts.append(own_text(row, _sel_side, from, to))
 	return "\n".join(parts)
 
 
@@ -976,9 +976,9 @@ func caret_blinks() -> bool:
 func word_at_caret() -> String:
 	if has_selection() or not caret_shown():
 		return ""
-	var from: int = maxi(0, _sel_to.y - NAME_REACH)
-	var text: String = text_range(_sel_to.x, _sel_side, from, _sel_to.y + NAME_REACH)
-	var column: int = mini(_sel_to.y - from, text.length())
+	var before: String = own_text(_sel_to.x, _sel_side, maxi(0, _sel_to.y - NAME_REACH), _sel_to.y)
+	var text: String = before + own_text(_sel_to.x, _sel_side, _sel_to.y, _sel_to.y + NAME_REACH)
+	var column: int = before.length()
 	var start: int = column
 	while start > 0 and _char_class(text[start - 1]) == 0:
 		start -= 1
@@ -1138,6 +1138,17 @@ func text_column(_row: int, column: int) -> int:
 ## in text that is not the file's: where that text starts).
 func file_column(_row: int, column: int) -> int:
 	return column
+
+
+## `text_range` without text that is not the file's (`text_column`).
+func own_text(row: int, side: int, from: int, to: int) -> String:
+	return text_range(row, side, from, to)
+
+
+## Width of what sits at the right edge beside the text: the minimap, or the
+## scroll bar.
+func edge_width() -> float:
+	return _scroll_column_width()
 
 
 ## The gap a header or end row opens, or -1.
@@ -2061,12 +2072,14 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	# The find bar's matches go over the changed words: first, so the text
 	# on them takes their colours.
 	var found: PackedInt32Array = data.get("found", PackedInt32Array())
+	# The matches' own columns, where text that is not the file's splits them.
+	var found_in: PackedInt32Array = data.get("found_in", found)
 	var found_tints: Array[Array] = []
 	for i: int in range(_first_range(found, skip), found.size() - 1, 2):
 		if found[i] > last:
 			break
 		if found[i + 1] > found[i]:
-			var current: bool = row == find_current.x and side == find_current.y and found[i] == find_current.z
+			var current: bool = row == find_current.x and side == find_current.y and found_in[i] == find_current.z
 			found_tints.append([found[i], found[i + 1],
 					_colors[&"find_current_bg"] if current else _colors[&"find_bg"]])
 	var spans: Array[Array] = tints.duplicate()

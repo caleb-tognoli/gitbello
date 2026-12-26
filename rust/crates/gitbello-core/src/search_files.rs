@@ -368,6 +368,35 @@ pub struct ReplacePreview {
     pub new: Vec<(u32, u32)>,
 }
 
+impl ReplacePreview {
+    /// Where `ranges` of the line without the replacements (character
+    /// offsets, in order) are in `text`: each as its pieces around the
+    /// replacements in it, with the range it is a piece of.
+    pub fn place(&self, ranges: &[(u32, u32)]) -> Vec<((u32, u32), usize)> {
+        let mut out = Vec::new();
+        for (index, &(start, end)) in ranges.iter().enumerate() {
+            let mut from = start;
+            // Characters inserted before `from`.
+            let mut shift = 0;
+            for &(new_start, new_end) in &self.new {
+                let at = new_start - shift;
+                if at >= end {
+                    break;
+                }
+                if at > from {
+                    out.push(((from + shift, at + shift), index));
+                    from = at;
+                }
+                shift += new_end - new_start;
+            }
+            if end > from {
+                out.push(((from + shift, end + shift), index));
+            }
+        }
+        out
+    }
+}
+
 /// `text` with the replacement of each match of `ranges` (character
 /// offsets, in order) inserted after it.
 pub fn preview_replace(text: &str, ranges: &[(u32, u32)], replacer: &Replacer) -> ReplacePreview {
@@ -927,6 +956,24 @@ mod tests {
             .iter()
             .map(|r| (r.number, r.context, r.text.as_str(), r.ranges.clone()))
             .collect()
+    }
+
+    #[test]
+    fn a_match_goes_around_the_replacements_in_it() {
+        // `ab` replaced twice in `xabyab`: shown `xab--yab--`.
+        let shown = ReplacePreview {
+            text: "xab--yab--".into(),
+            old: vec![(1, 3), (6, 8)],
+            new: vec![(3, 5), (8, 10)],
+        };
+        // Before, up to, over and from the first replacement on.
+        assert_eq!(shown.place(&[(0, 1), (1, 3)]), [((0, 1), 0), ((1, 3), 1)]);
+        assert_eq!(shown.place(&[(2, 4)]), [((2, 3), 0), ((5, 6), 0)]);
+        assert_eq!(shown.place(&[(3, 6)]), [((5, 8), 0)]);
+        // The whole line, in the pieces around both.
+        assert_eq!(shown.place(&[(0, 6)]), [((0, 3), 0), ((5, 8), 0)]);
+        // Without replacements (each match deleted) nothing moves.
+        assert_eq!(ReplacePreview::default().place(&[(2, 4)]), [((2, 4), 0)]);
     }
 
     #[test]

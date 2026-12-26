@@ -238,6 +238,7 @@ func _ready() -> void:
 	_preview.editor = DiffEditing.new(_preview)
 	_preview.editor.slot = "search"
 	_preview.editor.session = session
+	_preview.setup_find(func() -> RepoSession: return session)
 	_preview.hide()
 	_preview_area.add_child(_preview)
 	_preview_area.add_child(_preview_loading)
@@ -413,6 +414,8 @@ func set_session(value: RepoSession) -> void:
 	_replace_jobs.clear()
 	_gone_job = -1
 	_lost.clear()
+	# Another worktree's file, whatever its path: Find asks this session.
+	_preview_key = ""
 	session = value
 	_list.session = session
 	_version.session = session
@@ -477,6 +480,7 @@ func is_open() -> bool:
 
 ## Ends the search and closes the view.
 func close() -> void:
+	_preview.find.close()
 	save_query()
 	close_replace()
 	_end()
@@ -988,6 +992,7 @@ func _on_search_changed() -> void:
 	if int(_info.get("selected", -1)) != previous_line or int(_info.get("selected_name", -1)) != previous_name:
 		_preview.invalidate()
 		_scroll_preview(false)
+	_preview.update_strip()
 
 
 ## Steps to the next match (or the previous one), wrapping, and shows it.
@@ -1340,13 +1345,15 @@ func _show_preview() -> void:
 	_preview_lines = int(shown.get("lines", 0))
 	_preview.show()
 	_preview.show_lines(_preview_lines, _preview_lines, same)
-	_scroll_preview(not same)
+	_scroll_preview(not same, same)
+	_preview.update_strip()
 	_show_draft_state(shown)
 
 
 ## Brings the selected match's line into view: always when `force` (another
-## file), else when the selected line changed or is off screen.
-func _scroll_preview(force: bool) -> void:
+## file), else when the selected line changed or is off screen. The same
+## file `read_again` stays where it was scrolled unless the line changed.
+func _scroll_preview(force: bool, read_again: bool = false) -> void:
 	if session == null or not _preview.visible or _preview_key.is_empty():
 		return
 	# Typing keeps the caret's line in view, not the selected match's.
@@ -1358,7 +1365,9 @@ func _scroll_preview(force: bool) -> void:
 		line = 1
 	if line <= 0:
 		return
-	if force or line != _preview_line or not _preview.shows_line(line - 1):
+	# So does Find, on the match it is at.
+	var stays: bool = read_again or _preview.find.is_open()
+	if force or line != _preview_line or (not stays and not _preview.shows_line(line - 1)):
 		_preview_line = line
 		if _preview.is_inside_tree() and _preview.size.y > 0.0:
 			_preview.go_to_line(line - 1)

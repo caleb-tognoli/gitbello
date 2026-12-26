@@ -228,6 +228,25 @@ impl FindQuery {
         shown_columns(&text, &ranges)
     }
 
+    /// The matches in raw line bytes, in characters of [`line_body`].
+    pub fn char_ranges(&self, raw: &[u8]) -> Vec<(u32, u32)> {
+        if !self.might_match(raw) {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(line_body(raw));
+        let mut chars = 0;
+        let mut done = 0;
+        let mut count = |to: usize| {
+            chars += text[done..to].chars().count();
+            done = to;
+            to_u32(chars)
+        };
+        self.byte_ranges(&text)
+            .into_iter()
+            .map(|(start, end)| (count(start), count(end)))
+            .collect()
+    }
+
     /// `text` with its matches replaced by `template` (a regex's groups
     /// expanded, see [`FindQuery::expand`]), only the one at display
     /// columns `only` when given; `None` when nothing matched. Also gives

@@ -4662,11 +4662,16 @@ func _register_search_actions() -> void:
 			func() -> void: page.call().close_search(), PackedStringArray(), is_open, no_search)
 	var has_matches: Callable = func() -> bool: return shown.call() and search.call().has_matches()
 	var no_matches: Callable = func() -> String: return _or(not_shown.call(), "No matches")
+	# F3 is the find bar's while it is open over the preview: with no match
+	# there the key does nothing, the results stay.
+	var step: Callable = func(forward: bool) -> void:
+		if not (Actions.by_shortcut() and _open_find() != null):
+			search.call().step(forward)
 	var next: ActionRegistry.Action = Actions.register(&"search.next_match", "Next match", "Search",
-			func() -> void: search.call().step(true), PackedStringArray(["F3"]), has_matches, no_matches)
+			step.bind(true), PackedStringArray(["F3"]), has_matches, no_matches)
 	next.in_text_fields = true
 	var previous: ActionRegistry.Action = Actions.register(&"search.previous_match", "Previous match", "Search",
-			func() -> void: search.call().step(false), PackedStringArray(["Shift+F3"]), has_matches, no_matches)
+			step.bind(false), PackedStringArray(["Shift+F3"]), has_matches, no_matches)
 	previous.in_text_fields = true
 	var searching: Callable = func() -> bool:
 		return current_page() != null and current_page().view == WorktreeView.View.SEARCH

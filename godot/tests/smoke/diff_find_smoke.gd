@@ -147,6 +147,21 @@ func run() -> void:
 	expect(find.is_open() and find.field().text() == "l35", "Ctrl+F opens it with the last text")
 	press("Escape")
 	await get_tree().process_frame
+	# With the caret moved off where Find left it: the word there.
+	press("Down")
+	await get_tree().process_frame
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect_eq(find.field().text(), "l36", "Ctrl+F takes the word at the caret")
+	find.field().set_text("l3")
+	find.field().text_box().grab_focus()
+	press("Escape")
+	await get_tree().process_frame
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect_eq(find.field().text(), "l3", "not the word Find stopped in, right after Escape")
+	press("Escape")
+	await get_tree().process_frame
 
 	await _check_regex_and_replace(main, session, find)
 

@@ -27,6 +27,9 @@ extends PanelContainer
 ## the chosen ones: matches in an open block's sides are stepped over and
 ## left, and the toast counts them.
 
+## The matches or the current one changed, or the bar closed.
+signal matches_changed
+
 const THEME_TYPE: StringName = &"DiffFindBar"
 ## A longer selection is not what to find: the bar opens with the last text.
 const LONGEST_TEXT: int = 1000
@@ -45,8 +48,12 @@ static var last_options: PackedStringArray = PackedStringArray()
 ## `() -> RepoSession`: the session whose `slot` the view shows.
 var session_source: Callable = Callable()
 ## The view's slot for `RepoSession.set_find` (`changes`, `commit`,
-## `compare`, `file` or `blame`).
+## `compare`, `file`, `blame` or `search`).
 var slot: String = ""
+## Another file shows where the view scrolled it (Search's preview, on the
+## selected result): its matches are counted, and none is current until a
+## step from there (`look_from`).
+var keeps_place: bool = false
 ## `() -> bool`: whether the view shows something to find in now (Changes'
 ## changed side of a conflict without blocks does not); always when unset.
 var available: Callable = Callable()
@@ -87,6 +94,9 @@ var _revealing: int = -1
 var _origin: Vector3i = Vector3i(0, 0, -1)
 ## The rows are read again from here (they changed for the find).
 var _own_reload: bool = false
+## Where the caret was when the bar last opened or closed: Find's own doing,
+## so its word is not what to find.
+var _left_at: Vector3i = Vector3i(-1, 0, 0)
 ## Why the regex does not compile ("" when it does, or without Regex).
 var _pattern_error: String = ""
 ## The regex's error, under the field while the pattern does not compile.
@@ -331,14 +341,29 @@ static func selection_to_find(view: DiffView) -> String:
 	return view.selected_text() if from.x == to.x and absi(from.y - to.y) <= LONGEST_TEXT else ""
 
 
-## Opens the bar (or focuses it again) with the one-line selection, else
-## the last text, selected; finds it from the caret (else the top row).
+## What to find in `view`: its one-line selection, else the word at its drawn
+## caret (unless the caret is still at `left_at`, where the bar left it), else
+## the last text.
+static func text_to_find(view: DiffView, left_at: Vector3i) -> String:
+	var text: String = selection_to_find(view)
+	if text.is_empty() and caret_spot(view) != left_at:
+		text = view.word_at_caret()
+	return text if not text.is_empty() else last_text
+
+
+## `view`'s caret as `(row, side, column)`.
+static func caret_spot(view: DiffView) -> Vector3i:
+	var caret: Vector2i = view.selection_caret()
+	return Vector3i(caret.x, view.selection_side(), caret.y)
+
+
+## Opens the bar (or focuses it again) with `text_to_find`, selected; finds
+## it from the caret (else the top row).
 func open() -> void:
 	if not can_open():
 		return
-	var text: String = selection_to_find(_view)
-	if text.is_empty():
-		text = last_text
+	var text: String = text_to_find(_view, _left_at)
+	_left_at = caret_spot(_view)
 	var caret: Vector2i = _view.selection_anchor() if _view.has_selection() else _view.selection_caret()
 	if _view.has_selection():
 		var ends: Array[Vector2i] = [_view.selection_anchor(), _view.selection_caret()]
@@ -349,7 +374,8 @@ func open() -> void:
 		# lines of the gap it opens come first.
 		var kind: int = int(_view.line(caret.x).get("kind", DiffView.KIND_HUNK))
 		var on_text: bool = kind not in [DiffView.KIND_HUNK, DiffView.KIND_MARKER]
-		_origin = Vector3i(caret.x, _view.selection_side(), caret.y if on_text else -1)
+		_origin = Vector3i(caret.x, _view.selection_side(),
+				_view.file_column(caret.x, caret.y) if on_text else -1)
 	else:
 		_origin = Vector3i(_view.first_visible_row(), 0, -1)
 	var was_open: bool = visible
@@ -391,9 +417,12 @@ func close() -> void:
 	_reload_rows()
 	_view.grab_focus()
 	if current.x >= 0:
-		_view.set_text_selection(Vector2i(current.x, current.z), Vector2i(current.x, current.z), true, current.y)
+		var caret: Vector2i = Vector2i(current.x, _view.text_column(current.x, current.z))
+		_view.set_text_selection(caret, caret, true, current.y)
 		if _view.editor != null:
 			_view.editor.pointer_selected()
+	_left_at = caret_spot(_view)
+	matches_changed.emit()
 
 
 ## Goes to the next match (`forward`) or the previous one, wrapping; one in
@@ -430,6 +459,8 @@ func match_count() -> int:
 ## The view's rows were read again (`keep`: the same file; else another
 ## file or commit, searched from its top).
 func rows_changed(keep: bool) -> void:
+	if not keep:
+		_left_at = Vector3i(-1, 0, 0)
 	if not visible or _own_reload:
 		return
 	if available.is_valid() and not bool(available.call()):
@@ -442,7 +473,10 @@ func rows_changed(keep: bool) -> void:
 		# Another file: the query is set again (the session may be another).
 		_origin = Vector3i(0, 0, -1)
 		_apply(false)
-		_land()
+		if keeps_place:
+			look_from(0)
+		else:
+			_land()
 		return
 	_recount()
 	if _after_replace.x >= 0:
@@ -508,6 +542,16 @@ func _land() -> void:
 	else:
 		_view.find_current = _current
 		_show_count()
+
+
+## Makes no match current: the next step goes to the first one from row
+## `row` on (or the last before it).
+func look_from(row: int) -> void:
+	_origin = Vector3i(row, 0, -1)
+	_index = -1
+	_revealing = -1
+	_after_replace = Vector2i(-1, -1)
+	_place(false)
 
 
 func _recount() -> void:
@@ -576,6 +620,7 @@ func _place(scroll: bool) -> void:
 
 
 func _show_count() -> void:
+	matches_changed.emit()
 	if not is_node_ready() or _show_pattern_error():
 		return
 	if _field.text().is_empty() or _count < 0:
@@ -631,14 +676,19 @@ func _reload_rows() -> void:
 	_own_reload = false
 
 
-## At the view's top-right corner, left of its minimap.
+## Places the bar again (what is beside the text got wider or narrower).
+func relayout() -> void:
+	_layout()
+
+
+## At the view's top-right corner, left of its minimap or scroll bar.
 func _layout() -> void:
 	if _view == null:
 		return
 	var margin: float = float(get_theme_constant(&"margin", THEME_TYPE))
 	var width: float = float(get_theme_constant(&"width", THEME_TYPE))
-	var room: float = _view.size.x - _view.minimap().column_width() - margin * 2.0
+	var room: float = _view.size.x - _view.edge_width() - margin * 2.0
 	width = clampf(width, minf(room, 120.0), maxf(room, 120.0))
 	_replace_spacer.custom_minimum_size.x = _close.get_combined_minimum_size().x
 	size = Vector2(width, get_combined_minimum_size().y)
-	position = Vector2(maxf(margin, _view.size.x - _view.minimap().column_width() - margin - width), margin)
+	position = Vector2(maxf(margin, _view.size.x - _view.edge_width() - margin - width), margin)

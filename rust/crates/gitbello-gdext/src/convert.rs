@@ -13,7 +13,7 @@ use gitbello_core::compare::{
 };
 use gitbello_core::diff::encoding::{BomChange, Encoding};
 use gitbello_core::diff::eol::{FinalNewline, Marker};
-use gitbello_core::diff::find::FindQuery;
+use gitbello_core::diff::find::{line_body, FindQuery};
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::markdown::{
     self, BlockKind, Content, LinkTarget, ListMarker, MarkdownDiff, PreviewLayout, PreviewRow,
@@ -23,7 +23,6 @@ use gitbello_core::diff::{
     viewer::{self, Offered},
     DiffContent, DiffKind, FileDiff, LayoutRow, LineKind, CUT_CHARS, TAB_WIDTH, WHOLE_COLUMNS,
 };
-use gitbello_core::draft::Draft;
 use gitbello_core::file_history::FileVersion;
 use gitbello_core::file_tree::{FileTree, TreeFolder};
 use gitbello_core::files_view::changes::{ChangeKind, NoMarks, TextChanges};
@@ -49,11 +48,11 @@ use gitbello_core::repo::{
 use gitbello_core::runtime::ReplaceSummary;
 use gitbello_core::runtime::{
     BlameState, CleanupRow, CompareState, ConflictState, DiffState, FileHistoryState,
-    FileSelection, FilesView, InTheWay, RepoSearch, RepoState, SearchPreview, SearchRow, TagRow,
-    WorkingVersion, WriteReach,
+    FileSelection, FilesView, InTheWay, RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
+    WriteReach,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
-use gitbello_core::search_files::{preview_replace, ReplaceScope};
+use gitbello_core::search_files::{preview_replace, ReplacePreview, ReplaceScope};
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
 use gitbello_core::worktrees::{CleanupReason, FinishedWorktree};
 use godot::prelude::*;
@@ -3473,11 +3472,8 @@ pub fn search_preview_info(repo: Option<&RepoState>) -> VarDictionary {
         _ => 0,
     };
     let line = search.map_or(0, |s| selected_number_in(s, preview.path()));
-    let draft = repo
-        .and_then(RepoState::search_draft)
-        .filter(|(path, _)| *path == preview.path());
     let editable = repo.is_some_and(RepoState::search_editable);
-    let lines = preview_lines(preview, draft.map(|(_, draft)| draft), editable);
+    let lines = repo.map_or(0, RepoState::search_preview_lines);
     let dirty = repo.and_then(RepoState::search_draft_dirty) == Some(preview.path());
     vdict! {
         "open" => true,
@@ -3491,14 +3487,6 @@ pub fn search_preview_info(repo: Option<&RepoState>) -> VarDictionary {
         "editable" => editable,
         "dirty" => dirty,
     }
-}
-
-/// How many lines the preview shows: an empty file that can be typed in has
-/// line 1.
-fn preview_lines(preview: &SearchPreview, draft: Option<&Draft>, editable: bool) -> usize {
-    let lines = draft.map_or_else(|| preview.text().line_count(), Draft::line_count);
-    let empty = editable && matches!(preview.load(), PreviewLoad::Text);
-    lines.max(usize::from(empty))
 }
 
 /// The selected line's number when it is in `path`, else 0.
@@ -3518,7 +3506,9 @@ fn selected_number_in(search: &RepoSearch, path: &Path) -> u32 {
 /// `syntax`) plus `marks` (the matches, as `[start, end)` column pairs),
 /// `inserted` (with the replace row on: each match's replacement, shown in
 /// `text` right after it) and `current` (the selected line). A file typed
-/// in shows the draft's lines.
+/// in shows the draft's lines. `part`'s find bar matches are `found`; on a
+/// line with replacements they are the pieces around those, and `found_in`
+/// has the columns, in the file's line, of the match each is a piece of.
 pub fn search_preview_lines(
     state: &RepoState,
     search: &RepoSearch,
@@ -3527,13 +3517,9 @@ pub fn search_preview_lines(
     part: &LinePart,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
-    let Some(preview) = search.preview() else {
+    let Some((preview, draft)) = state.search_preview() else {
         return out;
     };
-    let draft = state
-        .search_draft()
-        .filter(|(path, _)| *path == preview.path())
-        .map(|(_, draft)| draft);
     // Before the results' guard: it reads them too.
     let current = selected_number_in(search, preview.path());
     let results = search.results();
@@ -3541,7 +3527,7 @@ pub fn search_preview_lines(
     let text = preview.text();
     let syntax = text.syntax();
     let replacer = search.replacer();
-    let total = preview_lines(preview, draft, state.search_editable());
+    let total = state.search_preview_lines();
     let end = start.saturating_add(count).min(total);
     for line in start.min(end)..end {
         let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
@@ -3561,8 +3547,13 @@ pub fn search_preview_lines(
         };
         let (mut row, marks, inserted) = match replacer {
             Some(replacer) if !ranges.is_empty() => {
-                let p = preview_replace(&String::from_utf8_lossy(raw), ranges, replacer);
-                let row = plain_line(1, number, number, p.text.as_bytes(), &syntax, state, part);
+                let p = preview_replace(&String::from_utf8_lossy(line_body(raw)), ranges, replacer);
+                let unmarked = part.unmarked();
+                let shown = p.text.as_bytes();
+                let mut row = plain_line(1, number, number, shown, &syntax, state, &unmarked);
+                if let Some(query) = part.find {
+                    set_found_around(&mut row, raw, &p, query);
+                }
                 let marks = display_ranges(&p.text, &p.old);
                 (row, marks, display_ranges(&p.text, &p.new))
             }
@@ -3582,6 +3573,27 @@ pub fn search_preview_lines(
         out.push(&row);
     }
     out
+}
+
+/// Gives a preview line shown as `shown` its `found` and `found_in` (see
+/// [`search_preview_lines`]): the matches of `query` in the file's line `raw`.
+fn set_found_around(
+    row: &mut VarDictionary,
+    raw: &[u8],
+    shown: &ReplacePreview,
+    query: &FindQuery,
+) {
+    let matches = query.line_ranges(raw);
+    let (pieces, of): (Vec<_>, Vec<_>) = shown.place(&query.char_ranges(raw)).into_iter().unzip();
+    let of: Vec<(u32, u32)> = of
+        .into_iter()
+        .filter_map(|i| matches.get(i).copied())
+        .collect();
+    row.set(
+        "found",
+        &ranges_array(&display_ranges(&shown.text, &pieces)),
+    );
+    row.set("found_in", &ranges_array(&of));
 }
 
 /// A finished replace or undo for its toast (see

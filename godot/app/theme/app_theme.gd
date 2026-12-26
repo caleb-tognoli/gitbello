@@ -1528,6 +1528,9 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	# and the hovered row's Replace button.
 	theme.set_color(&"replace_old_bg", &"SearchResults", Color(p.removed, 0.3))
 	theme.set_color(&"replace_new_bg", &"SearchResults", Color(p.added, 0.3))
+	# The selected match's line in the preview while Find in file's matches
+	# are the tinted ones.
+	theme.set_color(&"result_line_bg", &"SearchResults", Color(p.text, 0.07))
 	theme.set_color(&"strike_color", &"SearchResults", Color(p.text, 0.8))
 	theme.set_color(&"button_color", &"SearchResults", p.text)
 	theme.set_color(&"button_hover_bg", &"SearchResults", Color(p.text, 0.12))

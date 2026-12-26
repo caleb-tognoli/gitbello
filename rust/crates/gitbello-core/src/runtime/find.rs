@@ -1,5 +1,5 @@
-//! Find in file (docs/DIFF_VIEW.md § Find): the text each diff and the blame
-//! look for, and what finding it there takes. The matches are found from
+//! Find in file (docs/DIFF_VIEW.md § Find): the text each diff, the blame and
+//! Search's preview look for, and what finding it there takes. The matches are found from
 //! the whole file (see [`crate::diff::find`]; 10 to 35 ms for 200,000
 //! lines) and kept with the diff or blame ([`FoundCache`]) until it changes,
 //! so asking for them again is cheap.
@@ -10,8 +10,10 @@
 
 use super::*;
 use crate::diff::find::{FindQuery, FindResults, FindRows};
+use crate::search::PreviewLoad;
 
-/// What a query is set on: one of the diffs, or the blame.
+/// What a query is set on: one of the diffs (Search's preview is
+/// [`DiffSlot::Search`], though no diff), or the blame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FindSlot {
     Diff(DiffSlot),
@@ -129,6 +131,29 @@ impl RepoState {
                     let table = blame.table();
                     FindResults::in_lines(table.line_count(), |line| table.line_text(line), query)
                 });
+                Some(f(&found, FindRows::Lines))
+            }
+            FindSlot::Diff(DiffSlot::Search) => {
+                let (preview, draft) = self.search_preview()?;
+                if preview.load() != PreviewLoad::Text {
+                    return None;
+                }
+                let text = preview.text();
+                let found = preview.found().get_or(
+                    query,
+                    false,
+                    preview.found_stamp(draft),
+                    || match draft {
+                        Some(draft) => FindResults::in_lines(
+                            draft.line_count(),
+                            |line| draft.line_text(line).as_bytes(),
+                            query,
+                        ),
+                        None => {
+                            FindResults::in_lines(text.line_count(), |n| text.line_text(n), query)
+                        }
+                    },
+                );
                 Some(f(&found, FindRows::Lines))
             }
             FindSlot::Diff(diff_slot) => {

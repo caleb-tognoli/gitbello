@@ -743,6 +743,15 @@ impl StripMap {
         }
     }
 
+    /// The strip of a file's `lines` lines, a row each, none hidden.
+    pub fn of_lines(lines: usize) -> Self {
+        Self {
+            rows: lines,
+            gaps: Vec::new(),
+            total: lines as u64,
+        }
+    }
+
     /// The strip's length in lines (rows plus hidden lines).
     pub fn total(&self) -> u64 {
         self.total

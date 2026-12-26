@@ -37,6 +37,8 @@ var _preview_stop: bool = false
 ## Where a new text is looked for from: `(file, row, side, column)`; row -1
 ## for the file's top, column -1 for the row's start.
 var _from: Vector4i = Vector4i(-1, -1, 0, -1)
+## The card's file `_left_at` is in.
+var _left_in: int = -1
 ## A step is landing (or has landed) since the text changed.
 var _landed: bool = false
 ## `func(job: int, partial: bool) -> void`: shows what Replace all's `job`
@@ -92,7 +94,8 @@ func current_match() -> Vector4i:
 
 
 ## Opens the bar (or focuses it again) with the focused card's one-line
-## selection, else the last text, selected; finds it from that card's caret,
+## selection, else the word at its caret (`DiffFind.text_to_find`), else the
+## last text, selected; finds it from that card's caret,
 ## else from the top of the view.
 func open() -> void:
 	if not can_open():
@@ -102,9 +105,7 @@ func open() -> void:
 	var panel: DiffPanel = _focused_card()
 	if panel != null:
 		var view: DiffView = panel.view()
-		var selected: String = DiffFind.selection_to_find(view)
-		if not selected.is_empty():
-			text = selected
+		text = DiffFind.text_to_find(view, _left_at if _left_in == _stream.file_of(panel) else Vector3i(-1, 0, 0))
 		var caret: Vector2i = view.selection_caret()
 		if view.has_selection():
 			var ends: Array[Vector2i] = [view.selection_anchor(), view.selection_caret()]
@@ -112,6 +113,7 @@ func open() -> void:
 			caret = ends[0]
 		if caret.x >= 0:
 			_from = Vector4i(_stream.file_of(panel), caret.x, view.selection_side(), caret.y)
+	_note_caret(panel)
 	var was_open: bool = visible
 	show()
 	_layout()
@@ -125,6 +127,12 @@ func open() -> void:
 		return
 	_field.set_text(text)
 	_field.focus_text()
+
+
+## Notes where the caret of `panel` is, as Find's own doing (`_left_at`).
+func _note_caret(panel: DiffPanel) -> void:
+	_left_in = _stream.file_of(panel) if panel != null else -1
+	_left_at = caret_spot(panel.view()) if panel != null else Vector3i(-1, 0, 0)
 
 
 ## Closes the bar: the matches go, the caret goes to the current match.
@@ -153,6 +161,7 @@ func close() -> void:
 		if panel != null and current.x >= 0:
 			panel.view().grab_focus()
 			panel.view().set_text_selection(Vector2i(current.x, current.z), Vector2i(current.x, current.z), false, current.y)
+			_note_caret(panel)
 
 
 ## Goes to the next match (`forward`) or the previous one, across files,

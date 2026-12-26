@@ -7,11 +7,12 @@ use crate::support;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CliBackend;
+use gitbello_core::diff::find::FindQuery;
 use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitErrorKind;
-use gitbello_core::jobs::{JobId, RefreshSet};
+use gitbello_core::jobs::{JobId, RefreshKind, RefreshSet};
 use gitbello_core::runtime::{
-    DiffSlot, DraftOp, ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow,
+    DiffSlot, DraftOp, FindSlot, ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow,
 };
 use gitbello_core::search::{
     PathFilter, PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader,
@@ -22,6 +23,8 @@ use support::rt::{open, poll_until, settle, succeed};
 use support::TestRepo;
 
 const SPACED: &str = "docs/a file è.txt";
+/// Find in file over Search's preview.
+const PREVIEW: FindSlot = FindSlot::Diff(DiffSlot::Search);
 
 fn backend(repo: &TestRepo) -> CliBackend {
     CliBackend::new(repo.app_runner())
@@ -478,6 +481,18 @@ fn the_runtime_selects_steps_restores_and_reruns_a_search() {
     settle(&mut rt, &key);
     wait_search(&mut rt, &key);
     assert_eq!(selected(&rt, &key), Some((PathBuf::from("src/main.rs"), 4)));
+    // The file read again is told, each time.
+    for text in ["let needle = 1;\n", "// one\nlet needle = 1;\n"] {
+        repo.write("src/main.rs", text);
+        rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
+        let seen = poll_until(&mut rt, |rt, _| {
+            let search = rt.repo(&key).and_then(|s| s.repo_search());
+            let preview = search.and_then(|s| s.preview()).expect("preview");
+            preview.text().line_count() == text.lines().count()
+        });
+        let told = |e: &RuntimeEvent| matches!(e, RuntimeEvent::RepoSearchPreviewChanged { .. });
+        assert!(seen.iter().any(told), "{text}");
+    }
     // A commit's search does not run again.
     let head = repo.head();
     rt.search_repo(
@@ -1121,6 +1136,19 @@ fn wait_preview(rt: &mut Runtime, key: &Path, path: &str) {
     });
 }
 
+/// The rows and columns of Find in file's matches in the preview; `None`
+/// with nothing to search.
+fn found_in_preview(rt: &Runtime, key: &Path) -> Option<Vec<(usize, u32, u32)>> {
+    rt.repo(key)?.with_found(PREVIEW, false, |found, rows| {
+        (0..found.len())
+            .filter_map(|i| {
+                let m = found.get(i)?;
+                Some((found.locate(rows, i)?.row, m.start, m.end))
+            })
+            .collect()
+    })
+}
+
 fn draft_ready(rt: &mut Runtime, key: &Path) {
     poll_until(rt, |rt, _| {
         rt.repo(key).is_some_and(|s| {
@@ -1141,7 +1169,7 @@ fn replaced(from: (usize, usize), to: (usize, usize), text: &str) -> DraftOp {
 
 /// Typing in Search's preview on one sample: the draft takes the previewed
 /// working-copy file, its results follow the typing (kept listed with no
-/// match left), another search moves on and leaves the edits, Discard and
+/// match left), as do Find in file's matches there and the strip's marks, another search moves on and leaves the edits, Discard and
 /// Save hand back to the file on disk, and a commit's preview stays
 /// read-only.
 #[test]
@@ -1154,6 +1182,12 @@ fn typing_in_the_preview_finds_its_file_again() {
     wait_preview(&mut rt, &key, "src/main.rs");
     let state = rt.repo(&key).expect("repo");
     assert!(state.draft_editable_in(DiffSlot::Search));
+    // The strip: a match on line 2 of 3. Find looks for its own text.
+    assert_eq!(state.search_preview_marks(6), [0, 0, 0, 1, 0, 0]);
+    assert_eq!(found_in_preview(&rt, &key), None);
+    rt.set_find(&key, PREVIEW, FindQuery::new("n", true, false));
+    let on_disk = [(0, 1, 2), (0, 6, 7), (1, 8, 9)];
+    assert_eq!(found_in_preview(&rt, &key), Some(on_disk.to_vec()));
     assert!(rt.begin_draft(&key, DiffSlot::Search));
     draft_ready(&mut rt, &key);
 
@@ -1163,9 +1197,12 @@ fn typing_in_the_preview_finds_its_file_again() {
         file_lines(&rt, &key, "src/main.rs"),
         Some(vec![(1, 2), (3, 1)])
     );
+    let typed = [(0, 0, 1), (0, 7, 8), (1, 1, 2), (1, 6, 7), (2, 8, 9)];
+    assert_eq!(found_in_preview(&rt, &key), Some(typed.to_vec()));
     // The files after it keep their lines.
     assert_eq!(file_lines(&rt, &key, "tests/t.rs"), Some(vec![(1, 1)]));
     let state = rt.repo(&key).expect("repo");
+    assert_eq!(state.search_preview_marks(4), [1, 0, 1, 0]);
     assert_eq!(state.search_draft_dirty(), Some(Path::new("src/main.rs")));
     let (_, draft) = state.search_draft().expect("draft");
     assert_eq!(draft.line_text(0), "needle needle");
@@ -1179,6 +1216,10 @@ fn typing_in_the_preview_finds_its_file_again() {
     wait_search(&mut rt, &key);
     wait_preview(&mut rt, &key, SPACED);
     assert_eq!(file_lines(&rt, &key, "src/main.rs"), None);
+    // Find stays on, over the file previewed now.
+    rt.set_find(&key, PREVIEW, FindQuery::new("haystack", true, true));
+    let found = found_in_preview(&rt, &key).expect("a file");
+    assert!(!found.is_empty());
     let state = rt.repo(&key).expect("repo");
     assert!(state.is_unsaved(Path::new("src/main.rs")));
     // One that finds it on disk lists it as its edits have it.
@@ -1234,6 +1275,11 @@ fn typing_in_the_preview_finds_its_file_again() {
     let state = rt.repo(&key).expect("repo");
     assert!(state.search_draft().is_none());
     assert!(!state.draft_editable_in(DiffSlot::Search));
+    // Find reads it all the same.
+    rt.set_find(&key, PREVIEW, FindQuery::new("needle", true, false));
+    assert!(found_in_preview(&rt, &key).is_some_and(|f| !f.is_empty()));
+    rt.set_find(&key, PREVIEW, None);
+    assert_eq!(found_in_preview(&rt, &key), None);
     assert!(!rt.begin_draft(&key, DiffSlot::Search));
 }
 

@@ -238,6 +238,30 @@ func _check_find(stream: DiffStream, files: CommitFileList) -> void:
 	bar.close()
 	expect(not bar.is_open(), "Escape closes it")
 	expect((stream.strip().marks()["found"] as PackedByteArray).is_empty(), "the strip's matches go")
+	# The word at a card's caret, but not where Find left it.
+	stream.set_scroll_offset(0.0)
+	expect(await wait_until(func() -> bool: return _ready_path(stream, "a.txt")), "a.txt's card is back")
+	var view: DiffView = stream.panel_of_file(stream.file_of_path("a.txt")).view()
+	var word_row: int = -1
+	for row: int in view.row_count():
+		if view.line_text(row).begins_with("needle"):
+			continue
+		if int(view.line(row).get("kind", 0)) == DiffView.KIND_CONTEXT and not view.line_text(row).is_empty():
+			word_row = row
+			break
+	view.grab_focus()
+	view.set_text_selection(Vector2i(word_row, 0), Vector2i(word_row, 0), true)
+	var word: String = view.word_at_caret()
+	expect(not word.is_empty() and word != "needle", "a word at the caret: %s" % word)
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect_eq(bar.field().text(), word, "Ctrl+F takes it")
+	bar.close()
+	view.grab_focus()
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect_eq(bar.field().text(), word, "and opens with the last text where Find left the caret")
+	bar.close()
 
 
 ## A step waiting for an unloaded card does nothing in another commit.

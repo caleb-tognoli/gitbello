@@ -3730,8 +3730,7 @@ impl RepoSession {
     #[func]
     fn find_overview(&self, slot: GString, split: bool, buckets: i64) -> PackedByteArray {
         let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
-        let Some(strip) = self.with_minimap(&slot, split, |source| StripMap::new(source, true))
-        else {
+        let Some(strip) = self.strip_map(&slot, split) else {
             return PackedByteArray::new();
         };
         self.read(|s| {
@@ -3754,8 +3753,7 @@ impl RepoSession {
         let Ok(index) = usize::try_from(index) else {
             return -1.0;
         };
-        let Some(strip) = self.with_minimap(&slot, split, |source| StripMap::new(source, true))
-        else {
+        let Some(strip) = self.strip_map(&slot, split) else {
             return -1.0;
         };
         self.read(|s| {
@@ -4368,11 +4366,21 @@ impl RepoSession {
                 s.repo_search()?,
                 start,
                 count,
-                &LinePart::new(columns, None),
+                &LinePart::new(columns, s.find_query(FindSlot::Diff(DiffSlot::Search))),
             ))
         })
         .flatten()
         .unwrap_or_default()
+    }
+
+    /// The search's matches in `buckets` slices of the previewed file's
+    /// lines: 1 where a slice holds one (the find bar's are
+    /// `find_overview("search", …)`).
+    #[func]
+    fn repo_search_preview_marks(&self, buckets: i64) -> PackedByteArray {
+        let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
+        self.read(|s| PackedByteArray::from(s.search_preview_marks(buckets).as_slice()))
+            .unwrap_or_default()
     }
 
     /// Shows each listed match with what `text` replaces it with (Find in
@@ -7948,6 +7956,15 @@ impl RepoSession {
             Some(f(&map.with_changes(state.changes())))
         })
         .flatten()
+    }
+
+    /// The strip beside `slot`'s rows, over the whole file. Search's preview
+    /// has no minimap: its strip is its lines.
+    fn strip_map(&self, slot: &GString, split: bool) -> Option<StripMap> {
+        if self.slot(slot) == DiffSlot::Search {
+            return self.read(|s| StripMap::of_lines(s.search_preview_lines()));
+        }
+        self.with_minimap(slot, split, |source| StripMap::new(source, true))
     }
 
     fn checkout(&self, target: Option<CheckoutTarget>, changes: &GString) -> i64 {
